@@ -105,6 +105,20 @@ class Pruebas(unittest.TestCase):
         self.t.terminado(self.a, True, "r")
         self.assertEqual(len(self.m.enviados), 1)
 
+    def test_varias_en_el_mismo_chat(self):
+        """Uno recibe de dos, y contesta a otros dos: no se pierde nada ni se repite."""
+        c, d, e = (self.t.poner_chat(Chat(n, "/tmp")).id for n in "CDE")
+        for x, y in ((self.a, c), (self.b, c), (c, d), (c, e)):
+            self.unir(x, y)
+        for x in (self.a, self.b):
+            self.t.escribir(x, "hola")
+            self.t.terminado(x, True, f"de {self.t.chats[x].nombre}")
+        self.assertEqual([len(self.t.colas[c]), self.m.enviados[-1][0]], [1, "B"])
+        self.t.terminado(c, True, "listo")
+        self.assertEqual([n for n, _ in self.m.enviados], ["A", "C", "B", "D", "E", "C"])
+        self.assertIn("de A", self.m.enviados[1][1])
+        self.assertIn("de B", self.m.enviados[-1][1])
+
     def test_circulo_de_tres(self):
         d = self.t.poner_chat(Chat("D", "/tmp")).id
         for x, y in ((self.a, self.b), (self.b, d), (d, self.a)):

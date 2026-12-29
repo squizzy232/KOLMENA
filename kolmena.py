@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QLockFile, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient,
                            QTextCursor)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QGraphicsItem, QGraphicsPathItem,
@@ -114,21 +114,21 @@ def mensaje(padre, icono_, titulo, texto, botones=QMessageBox.Ok, defecto=QMessa
 
 
 class Asa(QLabel):
-    """Zona de la tarjeta que se arrastra: da la posición en la pantalla."""
-    empieza, mueve, suelta = Signal(QPointF), Signal(QPointF), Signal(QPointF)
+    """Zona de la tarjeta que se arrastra. Dónde está el ratón lo sabe la vista: aquí, con zoom, Qt lo da mal."""
+    empieza, mueve, suelta = Signal(), Signal(), Signal()
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
             ev.accept()
-            self.empieza.emit(ev.globalPosition())
+            self.empieza.emit()
 
     def mouseMoveEvent(self, ev):
         if ev.buttons() & Qt.LeftButton:
-            self.mueve.emit(ev.globalPosition())
+            self.mueve.emit()
 
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.LeftButton:
-            self.suelta.emit(ev.globalPosition())
+            self.suelta.emit()
 
 
 class Ruta(QLabel):
@@ -455,7 +455,7 @@ class Tarjeta(QFrame):
         self.nombre.setMinimumWidth(60)
         self.nombre.empieza.connect(self._coger)
         self.nombre.mueve.connect(self._mover)
-        self.nombre.suelta.connect(lambda _p: self.v.guardar_luego())
+        self.nombre.suelta.connect(self.v.guardar_luego)
         arriba.addWidget(self.nombre, 1)
         self.b_antes = boton("↺", lambda: self.v.elegir_conversacion(chat.id), "discreto",
                              "Seguir una conversación anterior, o empezar de cero")
@@ -472,9 +472,9 @@ class Tarjeta(QFrame):
         self.puerto.setStyleSheet(f"color: {ACENTO_CLARO}; font-size: 17px;")
         self.puerto.setCursor(Qt.CrossCursor)
         self.puerto.setToolTip("Arrastra hasta otro chat para unirlos")
-        self.puerto.empieza.connect(lambda p: self.v.hilo(chat.id, p))
-        self.puerto.mueve.connect(lambda p: self.v.hilo(chat.id, p))
-        self.puerto.suelta.connect(lambda p: self.v.soltar_hilo(chat.id, p))
+        self.puerto.empieza.connect(lambda: self.v.hilo(chat.id))
+        self.puerto.mueve.connect(lambda: self.v.hilo(chat.id))
+        self.puerto.suelta.connect(lambda: self.v.soltar_hilo(chat.id))
         arriba.addWidget(self.puerto)
         caja.addLayout(arriba)
         self.estado = Pastilla()
@@ -511,7 +511,7 @@ class Tarjeta(QFrame):
         self.esquina.setCursor(Qt.SizeFDiagCursor)
         self.esquina.empieza.connect(self._coger)
         self.esquina.mueve.connect(self._estirar)
-        self.esquina.suelta.connect(lambda _p: self.v.guardar_luego())
+        self.esquina.suelta.connect(self.v.guardar_luego)
         pie.addWidget(self.esquina)
         caja.addLayout(pie)
         self.setMinimumSize(320, 300)
@@ -599,19 +599,19 @@ class Tarjeta(QFrame):
         self.refrescar()
 
     # ---------- Arrastrar ----------
-    def _coger(self, p):
+    def _coger(self):
         self.v.al_frente(self.chat.id)
-        self._desde = (p, self.chat.x, self.chat.y, self.width(), self.height())
+        self._desde = (self.v.vista.raton, self.chat.x, self.chat.y, self.width(), self.height())
 
-    def _mover(self, p):
+    def _mover(self):
         p0, x, y, _a, _b = self._desde
-        d = (p - p0) / self.v.vista.zoom
+        d = (self.v.vista.raton - p0) / self.v.vista.zoom
         self.chat.x, self.chat.y = x + d.x(), y + d.y()
         self.v.colocar(self.chat.id)
 
-    def _estirar(self, p):
+    def _estirar(self):
         p0, _x, _y, ancho, alto = self._desde
-        d = (p - p0) / self.v.vista.zoom
+        d = (self.v.vista.raton - p0) / self.v.vista.zoom
         self.resize(max(320, int(ancho + d.x())), max(300, int(alto + d.y())))
         self.chat.ancho, self.chat.alto = self.width(), self.height()
         self.v.mover_hilos()
@@ -624,8 +624,9 @@ class Hilo(QGraphicsPathItem):
         super().__init__()
         self.c, self.v = conexion, ventana
         self.luces = []  # envíos que se están viendo pasar
-        self.punta, self.medio, self.pildora = QPolygonF(), QPointF(), QRectF()
+        self.inicio, self.punta, self.medio, self.pildora = QPointF(), QPolygonF(), QPointF(), QRectF()
         self.setCursor(Qt.PointingHandCursor)
+        self.setZValue(-1)  # por detrás de las tarjetas: que no les tape los botones
         self.recolocar()
 
     def lanzar_luz(self):
@@ -665,9 +666,9 @@ class Hilo(QGraphicsPathItem):
         self.setToolTip(f"<b>«{origen}» → «{destino}»</b>, solo en ese sentido.<br>"
                         "Clic: encender o apagar. Clic derecho: instrucción o borrar.")
         a, b = self.v.caja(self.c.origen), self.v.caja(self.c.destino)
-        self.setPath(curva(QPointF(a.right(), a.top() + 28), QPointF(b.left(), b.top() + 28),
-                           max(a.bottom(), b.bottom()) + 45))
-        fin = QPointF(b.left(), b.top() + 28)
+        self.inicio = QPointF(a.right(), a.top() + self.v.enchufe(self.c, "origen"))
+        fin = QPointF(b.left(), b.top() + self.v.enchufe(self.c, "destino"))
+        self.setPath(curva(self.inicio, fin, max(a.bottom(), b.bottom()) + 45 + fin.y() - b.top() - 28))
         self.punta = QPolygonF([fin, fin + QPointF(-22, -10), fin + QPointF(-22, 10)])
         self.medio = self.path().pointAtPercent(0.5)
         ancho = 7.6 * len(self.letrero()) + 26
@@ -692,6 +693,7 @@ class Hilo(QGraphicsPathItem):
         p.setPen(QPen(color, 1.5))
         p.setBrush(color)
         p.drawPolygon(self.punta)
+        p.drawEllipse(self.inicio, 5, 5)
         p.setBrush(QColor(FONDO))
         p.drawRoundedRect(self.pildora, 13, 13)
         p.setPen(QColor(TEXTO if self.c.activa else GRIS))
@@ -736,6 +738,7 @@ class Vista(QGraphicsView):
     def __init__(self, escena):
         super().__init__(escena)
         self.zoom = 1.0
+        self.raton = QPointF()  # dónde está, dentro de la vista
         self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -743,6 +746,11 @@ class Vista(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
         self.setFrameShape(QFrame.NoFrame)
+
+    def viewportEvent(self, ev):
+        if isinstance(ev, QMouseEvent):
+            self.raton = ev.position()
+        return super().viewportEvent(ev)
 
     def acercar(self, cuanto):
         self.poner_zoom(self.zoom * cuanto)
@@ -1378,6 +1386,7 @@ class Ventana(QMainWindow):
         caja = self.cajas.pop(chat_id)
         quitar_pieza(caja)
         caja.deleteLater()
+        self.mover_hilos()
         self._resumir()
         self.guardar_luego()
 
@@ -1407,21 +1416,21 @@ class Ventana(QMainWindow):
         self.vista.centerOn(r.center())
 
     # ---------- Conexiones ----------
-    def _punto(self, global_):
-        return self.vista.mapToScene(self.vista.viewport().mapFromGlobal(global_.toPoint()))
+    def _punto(self):
+        return self.vista.mapToScene(self.vista.raton.toPoint())
 
-    def hilo(self, origen, global_):
+    def hilo(self, origen):
         if not self.hilo_suelto:
             self.hilo_suelto = self.vista.scene().addPath(QPainterPath(), QPen(QColor(ACENTO_CLARO), 3, Qt.DashLine))
             self.hilo_suelto.setZValue(1e9)
         a = self.caja(origen)
-        self.hilo_suelto.setPath(curva(QPointF(a.right(), a.top() + 28), self._punto(global_)))
+        self.hilo_suelto.setPath(curva(QPointF(a.right(), a.top() + 28), self._punto()))
 
-    def soltar_hilo(self, origen, global_):
+    def soltar_hilo(self, origen):
         if self.hilo_suelto:
             quitar_pieza(self.hilo_suelto)
             self.hilo_suelto = None
-        p = self._punto(global_)
+        p = self._punto()
         debajo = [c.id for c in self.tablon.de_hoja(self.tablon.abierta) if self.caja(c.id).contains(p)]
         if debajo:
             self.unir(origen, max(debajo, key=lambda i: self.cajas[i].zValue()))
@@ -1438,13 +1447,24 @@ class Ventana(QMainWindow):
                 self.tablon.dar_la_vuelta(contraria.id)
                 quitar_pieza(self.hilos.pop(contraria.id))
                 self._poner_hilo(contraria)
+                self.mover_hilos()
                 self.guardar()
             return None
         c = self.tablon.unir(origen, destino)
         if c:
             self._poner_hilo(c)
+            self.mover_hilos()
             self.guardar()
         return c
+
+    def enchufe(self, conexion, lado):
+        """A qué altura de la tarjeta va: las que comparten lado se reparten hacia abajo, sin pisarse. Las ordena la
+        altura del otro chat, para que se crucen lo menos posible."""
+        chat_id, otro = getattr(conexion, lado), "destino" if lado == "origen" else "origen"
+        suyas = sorted((c for c in self.tablon.conexiones.values() if getattr(c, lado) == chat_id),
+                       key=lambda c: (self.caja(getattr(c, otro)).top(), c.id))
+        paso = min(30, (self.caja(chat_id).height() - 56) / max(1, len(suyas) - 1))
+        return 28 + suyas.index(conexion) * paso
 
     def _poner_hilo(self, c):
         self.hilos[c.id] = Hilo(c, self)
@@ -1476,6 +1496,7 @@ class Ventana(QMainWindow):
         self.tablon.apagar(conexion_id)
         del self.tablon.conexiones[conexion_id]
         quitar_pieza(self.hilos.pop(conexion_id))
+        self.mover_hilos()
         self.guardar()
 
     def parar_todo(self):
