@@ -65,7 +65,7 @@ Tus tablones y conversaciones se guardan en `datos/`, junto al programa: no comp
 - **Conexiones:** van en un solo sentido. Con clic derecho les pones una instrucción, como «Busca fallos».
 - **Editar chats:** con clic derecho cambias el nombre, la carpeta o el modelo, o eliminas el chat.
 - **Conversaciones anteriores:** el botón **↺** sigue una copia de una conversación de Claude Code. La original no cambia.
-- **Avisar al terminar:** con **🔔** encendido, sale un cartel cuando ese chat termina. El botón solo aparece si tienes `AVISO/aviso.py` junto a la carpeta de KOLMENA.
+- **Avisar al terminar:** con **🔔** encendido, sale un cartel cuando ese chat termina.
 - **Permisos:** cuando un chat necesita permiso, su tarjeta se pone amarilla y decides tú.
 - **Libre en su carpeta:** deja que un chat trabaje sin preguntarte dentro de su carpeta. Para salir de ella, te pide permiso. Con clave API no puede ejecutar órdenes fuera, ni con permiso, porque verían la clave.
 - **Gasto:** con tu sesión, ves cuánto llevas usado de tu plan. Con clave API, el gasto aproximado, los precios de cada modelo y un tope diario.

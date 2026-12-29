@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 KOLMENA = Path(__file__).resolve().parent
-AVISO = KOLMENA.parent / "AVISO" / "aviso.py"  # el cartel que saca KOLMENA, si está
+AVISO = KOLMENA / "aviso.py"  # el cartel que saca KOLMENA
 CASA = Path.home().resolve()
 # Para instalar cosas sin preguntar. Cualquier otro sitio de internet pide permiso.
 REPOSITORIOS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
