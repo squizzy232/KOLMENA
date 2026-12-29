@@ -58,6 +58,8 @@ class ApiFalsa(BaseHTTPRequestHandler):
         if "messages" not in d or "count_tokens" in self.path:
             return self.do_HEAD()
         claves_vistas.add(self.headers.get("x-api-key") or self.headers.get("authorization"))
+        if d.get("tools"):
+            esfuerzos.append((d.get("output_config") or {}).get("effort"))
         if d.get("tools") and plan:
             nombre, datos = plan.pop(0)
             bloque = {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": nombre, "input": {}}
@@ -80,8 +82,11 @@ class ApiFalsa(BaseHTTPRequestHandler):
         return None
 
 
+esfuerzos = []  # el que lleva cada petición
+
+
 class Chat:
-    id, modelo, sesion, copia = "x", "haiku", "", False
+    id, modelo, esfuerzo, sesion, copia = "x", "haiku", "", "", False
 
 
 @unittest.skipUnless(conexion.programa() and shutil.which("bwrap") and shutil.which("socat"), "hacen falta claude, bwrap y socat")
@@ -157,6 +162,19 @@ class Limite(unittest.TestCase):
 
     def bash(self, *ordenes, **k):
         return self.turno(*(("Bash", {"command": o, "description": "x"}) for o in ordenes), **k)
+
+    def test_esfuerzo(self):
+        """El elegido llega a la API, y al cambiarlo vale desde el siguiente mensaje."""
+        self.con_sesion()
+        self.ajustes(effortLevel="medium")
+        self.addCleanup(setattr, Chat, "esfuerzo", "")
+        self.addCleanup(setattr, Chat, "modelo", Chat.modelo)
+        Chat.modelo = "opus"
+        for elegido, llega in (("low", "low"), ("high", "high"), ("", "medium")):
+            Chat.esfuerzo = elegido
+            esfuerzos.clear()
+            self.assertTrue(self.turno(libre=False)[0])
+            self.assertEqual(set(esfuerzos), {llega}, elegido)
 
     # ---------- Lo que KOLMENA ejecuta ----------
     def test_bash_no_cambia_el_cartel(self):

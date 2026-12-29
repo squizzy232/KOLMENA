@@ -37,6 +37,8 @@ AVISO_CLAVE = ("Ojo: esta orden no tiene límite de carpeta y podría pedir tu c
 ESTADOS = {PARADO: ("Parado", GRIS), TRABAJANDO: ("Trabajando", ACENTO_CLARO), PARANDO: ("Parando", AMARILLO),
            ERROR: ("Error", ROJO), NECESITA: ("Te necesita", AMARILLO)}
 MODELOS = [("El de siempre", ""), ("Haiku (gasta menos)", "haiku"), ("Sonnet", "sonnet"), ("Opus", "opus")]
+ESFUERZOS = [("El de siempre", ""), ("Bajo (más rápido, gasta menos)", "low"), ("Medio", "medium"), ("Alto", "high"),
+             ("Muy alto", "xhigh"), ("Máximo (más lento, gasta más)", "max")]
 QUIEN = {"tu": ("Tú", ACENTO_CLARO), "claude": ("Claude", VERDE), "chat": ("Otro chat", AZUL),
          "uso": ("", GRIS), "aviso": ("Aviso", AMARILLO)}
 ESTILO = f"""
@@ -545,8 +547,10 @@ class Tarjeta(QFrame):
         t, c = self.v.tablon, self.chat
         self.nombre.setText(c.nombre)
         modelo = next((n for n, m in MODELOS if m == c.modelo), c.modelo)
+        esfuerzo = next((n for n, e in ESFUERZOS if e == c.esfuerzo), c.esfuerzo)
         self.carpeta.setText(c.carpeta)
-        self.carpeta.setToolTip(f"{html.escape(c.carpeta)}<br>Modelo: {html.escape(modelo)}")
+        self.carpeta.setToolTip(f"{html.escape(c.carpeta)}<br>Modelo: {html.escape(modelo)}<br>"
+                                f"Esfuerzo: {html.escape(esfuerzo)}")
         self.estado.poner(NECESITA if self.permisos else t.estado[c.id], len(t.colas[c.id]))
         self.b_avisar.setText("🔔" if c.avisar else "🔕")
         self.b_avisar.setObjectName("libre" if c.avisar else "discreto")
@@ -788,6 +792,12 @@ class DatosChat(QDialog):
             if self.modelo.findData(chat.modelo) < 0:
                 self.modelo.addItem(chat.modelo, chat.modelo)
             self.modelo.setCurrentIndex(self.modelo.findData(chat.modelo))
+        self.esfuerzo = QComboBox()
+        self.esfuerzo.setToolTip("Cuánto piensa antes de contestar. Si el modelo no admite ese nivel, Claude Code usa otro.")
+        for nombre, valor in ESFUERZOS:
+            self.esfuerzo.addItem(nombre, valor)
+        if chat:
+            self.esfuerzo.setCurrentIndex(max(0, self.esfuerzo.findData(chat.esfuerzo)))
         f.addRow("Nombre", self.nombre)
         f.addRow("Carpeta donde trabaja", fila)
         f.addRow("Modelo", self.modelo)
@@ -800,6 +810,7 @@ class DatosChat(QDialog):
             f.addRow("", boton("Página de precios ↗", lambda: abrir(precios.ENLACE), "discreto"))
             self.modelo.currentIndexChanged.connect(lambda: self.precio.setText(precios.texto(tabla, self.modelo.currentData())))
             self.precio.setText(precios.texto(tabla, self.modelo.currentData()))
+        f.addRow("Esfuerzo", self.esfuerzo)
         self.nota = plano("")
         self.nota.setStyleSheet(f"color: {AMARILLO};")
         f.addRow(self.nota)
@@ -823,11 +834,11 @@ class DatosChat(QDialog):
 
     def _mirar(self):
         ocupado = self.ocupado()
-        for w in (self.carpeta, self.elegir, self.modelo):
+        for w in (self.carpeta, self.elegir, self.modelo, self.esfuerzo):
             w.setEnabled(not ocupado)
         antes = self.nota.text()
         self.nota.setText(
-            "Está trabajando o tiene mensajes en cola: la carpeta y el modelo se podrán cambiar cuando termine."
+            "Está trabajando o tiene mensajes en cola: la carpeta, el modelo y el esfuerzo se podrán cambiar cuando termine."
             if ocupado else "Con otra carpeta deja de estar libre: el límite sería otro. Puedes volver a dárselo después."
             if self.chat and self.chat.libre and self.otra_carpeta() else "")
         self.nota.setVisible(bool(self.nota.text()))
@@ -841,12 +852,13 @@ class DatosChat(QDialog):
             self.carpeta.setText(c)
 
     def _crear(self):
-        cambia = self.chat and (self.carpeta.text(), self.modelo.currentData()) != (self.chat.carpeta, self.chat.modelo)
+        cambia = self.chat and (self.carpeta.text(), self.modelo.currentData(), self.esfuerzo.currentData()) != (
+            self.chat.carpeta, self.chat.modelo, self.chat.esfuerzo)
         if not self.nombre.text().strip():
             self.nombre.setFocus()
         elif cambia and self.ocupado():
-            mensaje(self, QMessageBox.Information, self.windowTitle(), "Ha empezado a trabajar: la carpeta y el modelo "
-                    "se podrán cambiar cuando termine. Puedes esperar con esta ventana abierta.").exec()
+            mensaje(self, QMessageBox.Information, self.windowTitle(), "Ha empezado a trabajar: la carpeta, el modelo "
+                    "y el esfuerzo se podrán cambiar cuando termine. Puedes esperar con esta ventana abierta.").exec()
         elif (cambia or not self.chat) and not (Path(self.carpeta.text()).is_absolute()
                                                 and Path(self.carpeta.text()).is_dir()):
             mensaje(self, QMessageBox.Warning, self.windowTitle(), "Esa carpeta no existe.").exec()
@@ -1252,12 +1264,13 @@ class Ventana(QMainWindow):
     def pedir_chat(self):
         d = DatosChat(self, str(Path(__file__).resolve().parent.parent), tabla=self._tabla_precios())
         if d.exec():
-            self.nuevo_chat(d.nombre.text().strip(), d.carpeta.text(), d.modelo.currentData())
+            self.nuevo_chat(d.nombre.text().strip(), d.carpeta.text(), d.modelo.currentData(), d.esfuerzo.currentData())
 
-    def nuevo_chat(self, nombre, carpeta, modelo=""):
+    def nuevo_chat(self, nombre, carpeta, modelo="", esfuerzo=""):
         p = self.vista.mapToScene(self.vista.viewport().rect().center())
         n = len(self.tablon.de_hoja(self.tablon.abierta))
-        chat = Chat(nombre, carpeta, modelo, hoja=self.tablon.abierta, x=p.x() - 190 + n % 6 * 40, y=p.y() - 220 + n % 6 * 40)
+        chat = Chat(nombre, carpeta, modelo, esfuerzo, hoja=self.tablon.abierta, x=p.x() - 190 + n % 6 * 40,
+                    y=p.y() - 220 + n % 6 * 40)
         self.tablon.poner_chat(chat)
         self._poner_tarjeta(chat)
         self.al_frente(chat.id)
@@ -1267,7 +1280,7 @@ class Ventana(QMainWindow):
         return chat
 
     def editar_chat(self, chat_id):
-        """Nombre, carpeta y modelo. La conversación sigue: Claude la retoma también desde otra carpeta."""
+        """Nombre, carpeta, modelo y esfuerzo. La conversación sigue: Claude la retoma también desde otra carpeta."""
         c, t = self.tablon.chats[chat_id], self.tablon
         d = DatosChat(self, "", c, lambda: t.estado[chat_id] in (TRABAJANDO, PARANDO) or bool(t.colas[chat_id]),
                       self._tabla_precios())
@@ -1279,7 +1292,7 @@ class Ventana(QMainWindow):
             if c.libre:
                 c.libre = False
                 self.motor.libre(chat_id, False)
-        c.carpeta, c.modelo = d.carpeta.text(), d.modelo.currentData()
+        c.carpeta, c.modelo, c.esfuerzo = d.carpeta.text(), d.modelo.currentData(), d.esfuerzo.currentData()
         self.tarjetas[chat_id].refrescar()
         self.mover_hilos()
         self._resumir()

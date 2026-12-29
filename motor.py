@@ -71,7 +71,7 @@ class Motor(QObject):
         self._presupuesto = {} # chat: lo que claude cree que le queda del tope de hoy, o None
         self._clientes, self._tareas, self._permisos = {}, {}, {}
         self._libres = set()   # chats a los que el usuario ha dejado libres en su carpeta
-        self._abiertos = {}    # cómo se abrió cada uno: (con límite, carpeta, modelo, conexión)
+        self._abiertos = {}    # cómo se abrió cada uno: (con límite, carpeta, modelo, esfuerzo, conexión)
         self._limitados = {}   # chats abiertos con el límite puesto: su carpeta temporal
         self._zocalo = None    # (servidor, carpeta): por donde se le da la clave a los chats libres
         self._parando = set()  # a estos no se les aprueba nada más hasta el próximo mensaje
@@ -84,7 +84,7 @@ class Motor(QObject):
     def enviar(self, chat, texto, de_otro_chat=False):
         """de_otro_chat: va tal cual, para que un «@archivo» escrito por otro chat no abra ese archivo."""
         self._parando.discard(chat.id)
-        datos = (chat.id, chat.carpeta, chat.modelo, chat.sesion, chat.copia, texto, de_otro_chat)
+        datos = (chat.id, chat.carpeta, chat.modelo, chat.esfuerzo, chat.sesion, chat.copia, texto, de_otro_chat)
         self._bucle.call_soon_threadsafe(self._lanzar, datos)
 
     def conectar(self, elegida, clave=""):
@@ -141,7 +141,7 @@ class Motor(QObject):
         if futuro and not futuro.done():
             futuro.set_result(respuesta)
 
-    async def _cliente(self, chat_id, carpeta, modelo, sesion, copia):
+    async def _cliente(self, chat_id, carpeta, modelo, esfuerzo, sesion, copia):
         limitado, con = chat_id in self._libres, self._conexion
         if not con[0] or (con[0] == conexion.CLAVE and not con[1]):
             raise RuntimeError("Falta elegir cómo conectarse a Claude. Pulsa «Conexión», arriba.")
@@ -149,7 +149,7 @@ class Motor(QObject):
         if resto is not None and self.gasto.lleno():
             raise RuntimeError("Has llegado al tope de gasto de hoy: no se ha enviado.")
         if chat_id in self._clientes:
-            if self._abiertos.get(chat_id) == (limitado, carpeta, modelo, con) and self._vale_presupuesto(chat_id, resto):
+            if self._abiertos.get(chat_id) == (limitado, carpeta, modelo, esfuerzo, con) and self._vale_presupuesto(chat_id, resto):
                 return self._clientes[chat_id]
             await self._soltar(chat_id)  # ha cambiado: se abre otra vez, y sigue la conversación
         programa = conexion.programa()
@@ -169,6 +169,7 @@ class Motor(QObject):
             pedido = modelo_de_siempre(carpeta, limitado)
         opciones = self._opciones(programa, carpeta, pedido, sesion, permiso)
         opciones.fork_session = copia
+        opciones.effort = esfuerzo or None
         if con[0] == conexion.CLAVE:
             if limitado:
                 self._con_ayudante(opciones, await self._abrir_zocalo())
@@ -197,7 +198,7 @@ class Motor(QObject):
                                    f"Puedes quitárselo para que te pregunte cada cosa. ({e})") from e
             raise
         self._clientes[chat_id] = cliente
-        self._abiertos[chat_id] = (limitado, carpeta, modelo, con)
+        self._abiertos[chat_id] = (limitado, carpeta, modelo, esfuerzo, con)
         self._presupuesto[chat_id] = resto
         return cliente
 
@@ -314,11 +315,11 @@ class Motor(QObject):
         yield {"type": "user", "message": {"role": "user", "content": texto}, "parent_tool_use_id": None,
                "client_composed": True}
 
-    async def _turno(self, chat_id, carpeta, modelo, sesion, copia, texto, de_otro_chat):
+    async def _turno(self, chat_id, carpeta, modelo, esfuerzo, sesion, copia, texto, de_otro_chat):
         bien, final, sin_coste = False, "", False
         try:
-            cliente = await self._cliente(chat_id, carpeta, modelo, sesion, copia)
-            sin_coste = con_clave = self._abiertos[chat_id][3][0] == conexion.CLAVE  # hasta que llegue el dato
+            cliente = await self._cliente(chat_id, carpeta, modelo, esfuerzo, sesion, copia)
+            sin_coste = con_clave = self._abiertos[chat_id][-1][0] == conexion.CLAVE  # hasta que llegue el dato
             await cliente.query(self._literal(texto) if de_otro_chat else texto)
             final = "Claude se ha cerrado antes de terminar."
             async for m in cliente.receive_response():

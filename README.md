@@ -53,7 +53,10 @@ La primera vez eliges cómo conectarte: con tu sesión de Claude Code o con una 
   <img src="BIENVENIDA.png" alt="Elegir cómo conectarse a Claude" width="560">
 </p>
 
-1. Pulsa **+ Nuevo chat** y elige nombre, carpeta y modelo.
+1. Pulsa **+ Nuevo chat** y elige nombre, carpeta, modelo y nivel de esfuerzo.
+
+   <img src="ESFUERZO.png" alt="Crear un chat y elegir su esfuerzo" width="560">
+
 2. Para unir dos chats, arrastra **⬤➜** de uno a otro.
 3. Haz clic en la conexión para encenderla. Desde ese momento, cada respuesta del primero le llega al segundo.
 
@@ -63,7 +66,8 @@ Tus tablones y conversaciones se guardan en `datos/`, junto al programa: no comp
 
 - **Tablones:** ten varios y cambia de uno a otro. Los chats de los que no ves siguen trabajando.
 - **Conexiones:** van en un solo sentido. Con clic derecho les pones una instrucción, como «Busca fallos».
-- **Editar chats:** con clic derecho cambias el nombre, la carpeta o el modelo, o eliminas el chat.
+- **Editar chats:** con clic derecho cambias el nombre, la carpeta, el modelo o el esfuerzo, o eliminas el chat.
+- **Nivel de esfuerzo:** elige en cada chat cuánto piensa Claude, de «Bajo» a «Máximo». Cuanto más alto, más tarda y más gasta.
 - **Conversaciones anteriores:** el botón **↺** sigue una copia de una conversación de Claude Code. La original no cambia.
 - **Avisar al terminar:** con **🔔** encendido, sale un cartel cuando ese chat termina.
 - **Permisos:** cuando un chat necesita permiso, su tarjeta se pone amarilla y decides tú.

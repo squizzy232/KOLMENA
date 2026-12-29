@@ -46,6 +46,7 @@ class Chat:
     nombre: str
     carpeta: str
     modelo: str = ""        # "" = el que use Claude Code
+    esfuerzo: str = ""      # lo que piensa antes de contestar; "" = el que use Claude Code
     x: float = 0
     y: float = 0
     ancho: int = 380
