@@ -33,7 +33,6 @@ FONDO, SUPERFICIE, SUPERFICIE2, BORDE, PUNTOS = "#0c0a14", "#15111f", "#1d1729",
 TEXTO, GRIS, ACENTO, ACENTO_CLARO = "#f1edff", "#8f87a8", "#8b3dff", "#a160ff"
 ROJO, AMARILLO, VERDE, AZUL = "#ff4d6d", "#ffd166", "#06d6a0", "#4cc9f0"
 NECESITA = "necesita"
-ESCRIBE = "Escribe a este chat…  (Mayús+Intro: otra línea)"
 AVISO_CLAVE = ("Ojo: esta orden no tiene límite de carpeta y podría pedir tu clave API al llavero. Permítela solo si "
                "entiendes lo que hace.")
 ESTADOS = {PARADO: ("Parado", GRIS), TRABAJANDO: ("Trabajando", ACENTO_CLARO), PARANDO: ("Parando", AMARILLO),
@@ -57,8 +56,6 @@ QPushButton:hover {{ background: {BORDE}; }}
 QPushButton:disabled {{ color: {GRIS}; }}
 QPushButton#principal {{ background: {ACENTO}; font-weight: bold; }}
 QPushButton#principal:hover {{ background: {ACENTO_CLARO}; }}
-QPushButton#justo, QPushButton#oyendo {{ padding: 7px 2px; }}
-QPushButton#oyendo {{ background: {ROJO}; color: {FONDO}; font-weight: bold; }}
 QPushButton#peligro {{ background: {ROJO}; color: {FONDO}; font-weight: bold; }}
 QPushButton#libre {{ background: transparent; border: 1px solid {ACENTO_CLARO}; color: {ACENTO_CLARO}; font-weight: bold; }}
 QPushButton#libre:hover {{ background: {BORDE}; }}
@@ -273,23 +270,6 @@ def icono_aviso():
     return QIcon(mapa)
 
 
-def icono_microfono():
-    m = QPixmap(72, 72)
-    m.fill(Qt.transparent)
-    p = QPainter(m)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(ACENTO_CLARO))
-    p.drawRoundedRect(QRectF(25, 4, 22, 38), 11, 11)
-    p.setPen(QPen(QColor(ACENTO_CLARO), 6, Qt.SolidLine, Qt.RoundCap))
-    p.setBrush(Qt.NoBrush)
-    p.drawArc(QRectF(15, 14, 42, 40), 180 * 16, 180 * 16)
-    p.drawLine(QPointF(36, 54), QPointF(36, 66))
-    p.drawLine(QPointF(25, 67), QPointF(47, 67))
-    p.end()
-    return QIcon(m)
-
-
 class Pastilla(QWidget):
     """El estado de un chat: icono y texto. Solo se mueve (y solo gasta) mientras trabaja."""
 
@@ -380,17 +360,81 @@ class ConEditar:
 
 
 class Charla(ConEditar, QTextBrowser):
-    editar = Signal()
+    editar, teclea = Signal(), Signal(object)
+
+    def keyPressEvent(self, ev):
+        if ev.text().isprintable() and ev.text() and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            self.teclea.emit(ev)
+        else:
+            super().keyPressEvent(ev)
 
 
 class Entrada(ConEditar, QPlainTextEdit):
+    """Mantener el espacio dicta, como en Claude Code; pulsarlo una vez escribe un espacio."""
     enviar, editar = Signal(), Signal()
+    dictar, soltar, dejar = Signal(), Signal(), Signal()  # empieza a mantenerlo, lo suelta, Esc
+    dentro = Signal()  # se va a escribir aquí
+
+    def __init__(self, **k):
+        super().__init__(**k)
+        self.pulsado = False  # el espacio, dictando
+        self.rotulo = QLabel(self)
+        self.rotulo.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.rotulo.hide()
+        self._quitar = QTimer(self, singleShot=True, interval=5000)
+        self._quitar.timeout.connect(lambda: self.rotular(""))
+
+    def rotular(self, texto, color=AMARILLO, un_rato=False):
+        """Una línea abajo, encima de lo que haya escrito."""
+        self._quitar.stop()
+        self.rotulo.setText(texto)
+        self.rotulo.setStyleSheet(f"background: {SUPERFICIE2}; color: {color}; font-weight: bold; padding: 2px 9px;")
+        self.rotulo.setVisible(bool(texto))
+        self._colocar()
+        if un_rato:
+            self._quitar.start()
+
+    def _colocar(self):
+        alto = self.rotulo.sizeHint().height()
+        self.rotulo.setGeometry(2, self.height() - alto - 2, self.width() - 4, alto)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._colocar()
 
     def keyPressEvent(self, ev):
-        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not ev.modifiers() & Qt.ShiftModifier:
+        if ev.key() == Qt.Key_Space and not ev.modifiers():
+            if self.pulsado:
+                return
+            if ev.isAutoRepeat():
+                self.pulsado = True
+                self.textCursor().deletePreviousChar()  # el que ha escrito al empezar a pulsar
+                self.dictar.emit()
+                return
+        if ev.key() == Qt.Key_Escape:
+            self.dejar.emit()
+        elif ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not ev.modifiers() & Qt.ShiftModifier:
             self.enviar.emit()
         else:
             super().keyPressEvent(ev)
+
+    def _suelta(self):
+        if self.pulsado:
+            self.pulsado = False
+            self.soltar.emit()
+
+    def keyReleaseEvent(self, ev):
+        if ev.key() == Qt.Key_Space and not ev.isAutoRepeat():
+            self._suelta()
+        super().keyReleaseEvent(ev)
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        self.dentro.emit()
+
+    def focusOutEvent(self, ev):  # si se va a otra ventana, no llegaría a saberse que lo ha soltado
+        self._suelta()
+        super().focusOutEvent(ev)
 
 
 class Permiso(QFrame):
@@ -514,16 +558,16 @@ class Tarjeta(QFrame):
         self.zona = QVBoxLayout()
         caja.addLayout(self.zona)
         abajo = QHBoxLayout()
-        self.entrada = Entrada(placeholderText=ESCRIBE)
+        self.entrada = Entrada(placeholderText="Escribe, o mantén espacio para dictar\nMayús+Intro: otra línea")
         self.entrada.setFixedHeight(58)
         self.entrada.enviar.connect(self.enviar)
+        self.entrada.dictar.connect(lambda: self.v.dictado.empezar(chat.id, self.v.elegida))
+        self.entrada.soltar.connect(lambda: self.v.dictado.chat == chat.id and self.v.dictado.acabar())
+        self.entrada.dejar.connect(lambda: self.v.dictado.chat == chat.id and self.v.dictado.cancelar())
+        self.entrada.dentro.connect(lambda: self.v.dictado.preparar(self.v.elegida))
+        self.charla.teclea.connect(self._a_la_entrada)
         self.entrada.editar.connect(lambda: self.v.editar_chat(chat.id))
         abajo.addWidget(self.entrada, 1)
-        self.b_dictar = boton("", lambda: self.v.dictar(chat.id))
-        self.b_dictar.setIconSize(QSize(20, 20))
-        self.b_dictar.setFixedSize(46, 33)
-        self.b_dictar.setAccessibleName("Dictar")
-        abajo.addWidget(self.b_dictar)
         abajo.addWidget(boton("Enviar", self.enviar, "principal"))
         caja.addLayout(abajo)
         pie = QHBoxLayout()
@@ -555,24 +599,22 @@ class Tarjeta(QFrame):
             self.entrada.clear()
             self.v.tablon.escribir(self.chat.id, texto)
 
+    def _a_la_entrada(self, ev):
+        """Con el chat pulsado se puede escribir o dictar, aunque el clic haya sido en la conversación."""
+        self.entrada.setFocus()
+        QApplication.sendEvent(self.entrada, ev)
+
+    def mousePressEvent(self, ev):
+        self.entrada.setFocus()
+        super().mousePressEvent(ev)
+
     def refrescar_dictado(self):
         d = self.v.dictado
         estado = d.estado if d.chat == self.chat.id else QUIETO
         barras = round(d.nivel * 8)
-        texto, nombre, dentro, ayuda = {
-            QUIETO: ("", "", ESCRIBE, "Dictar con el micrófono"),
-            ABRIENDO: ("…", "justo", "Un momento, no hables todavía…", "Clic para dejarlo"),
-            OYENDO: ("■", "oyendo", f"Te escucho  {'▮' * barras}{'▯' * (8 - barras)}\nPulsa ■ al acabar", "Acabar y pasarlo a texto"),
-            ESCRIBIENDO: ("…", "justo", "Pasándolo a texto…", "Clic para dejarlo")}[estado]
-        self.entrada.setPlaceholderText(dentro)
-        self.b_dictar.setText(texto)
-        self.b_dictar.setIcon(self.v.icono_microfono if estado == QUIETO else QIcon())
-        self.b_dictar.setToolTip(ayuda)
-        self.b_dictar.setEnabled(d.estado == QUIETO or d.chat == self.chat.id)
-        if self.b_dictar.objectName() != nombre:
-            self.b_dictar.setObjectName(nombre)
-            self.b_dictar.style().unpolish(self.b_dictar)
-            self.b_dictar.style().polish(self.b_dictar)
+        self.entrada.rotular({QUIETO: "", ABRIENDO: "Sigue pulsando…", ESCRIBIENDO: "Pasándolo a texto…",
+                              OYENDO: f"Te escucho {'▮' * barras}{'▯' * (8 - barras)}  Suelta al acabar"}[estado],
+                             ROJO if estado == OYENDO else ACENTO_CLARO)
 
     def dictado(self, texto):
         """Donde esté el cursor, sin enviarlo: así se puede corregir antes."""
@@ -654,6 +696,7 @@ class Tarjeta(QFrame):
 
     # ---------- Arrastrar ----------
     def _coger(self):
+        self.entrada.setFocus()
         self.v.al_frente(self.chat.id)
         self._desde = (self.v.vista.raton, self.chat.x, self.chat.y, self.width(), self.height())
 
@@ -948,11 +991,10 @@ class Ventana(QMainWindow):
         self.elegida = conexion.leer(DATOS)  # antes de guardar: así se sabe si ya había tablones
         self.gasto = self.motor.gasto = Gasto(DATOS)
         self.cartel, self.en_cartel = None, []  # el cartel abierto y los chats que nombra
-        self.icono_microfono = icono_microfono()
-        self.dictado, self.dictado_antes = Dictado(DATOS, self), QUIETO
-        self.dictado.cambiado.connect(self._dictado_cambia)
+        self.dictado = Dictado(self)
+        self.dictado.cambiado.connect(lambda i: i in self.tarjetas and self.tarjetas[i].refrescar_dictado())
         self.dictado.dicho.connect(lambda i, texto: i in self.tarjetas and self.tarjetas[i].dictado(texto))
-        self.dictado.pega.connect(lambda texto: mensaje(self, QMessageBox.Information, "Dictar", texto).open())
+        self.dictado.pega.connect(lambda i, texto: i in self.tarjetas and self.tarjetas[i].entrada.rotular(texto, un_rato=True))
         self.tope_avisado = None  # (día, tope) del último aviso
         self.tablon = Tablon(self.motor, self._cambiado, self._mensaje, self._enviado, self.puede_enviar)
         self.motor.mirar, self.motor.recordar = self.tablon.ver, self.tablon.recordatorio
@@ -1278,24 +1320,6 @@ class Ventana(QMainWindow):
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self.tablon.anotar(chat_id, "aviso", "No se ha podido sacar el cartel.")
-
-    # ---------- Dictar ----------
-    def _dictado_cambia(self, chat_id):
-        if self.dictado.estado == OYENDO and chat_id in self.tarjetas:  # muchas veces por segundo: solo la suya
-            self.tarjetas[chat_id].refrescar_dictado()
-        if self.dictado.estado != self.dictado_antes:
-            self.dictado_antes = self.dictado.estado
-            for t in self.tarjetas.values():
-                t.refrescar_dictado()
-
-    def dictar(self, chat_id):
-        d = self.dictado
-        if d.estado == OYENDO:
-            d.acabar()
-        elif d.estado != QUIETO:
-            d.cancelar()
-        else:
-            d.empezar(chat_id, self.elegida)
 
     def cambiar_avisar(self, chat_id):
         c = self.tablon.chats[chat_id]
@@ -1629,7 +1653,7 @@ class Ventana(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No).exec() != QMessageBox.Yes:
             ev.ignore()
             return
-        self.dictado.cancelar()
+        self.dictado.cerrar()
         self.tablon.parar_chats()
         self._reloj.stop()
         self.guardar()

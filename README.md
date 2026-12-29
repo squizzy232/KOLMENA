@@ -67,9 +67,9 @@ Tus tablones y conversaciones se guardan en `datos/`, junto al programa: no comp
 - **Tablones:** ten varios y cambia de uno a otro. Los chats de los que no ves siguen trabajando.
 - **Conexiones:** los encargos van en un solo sentido, el de la flecha grande. Cada chat decide cuándo hace falta encargar algo: si solo charlas con él, no manda nada. Con clic derecho le dices para qué es la conexión, como «Cuando acabes algo, que busque fallos».
 - **Enterarse de lo demás:** con la conexión encendida, cada chat puede mirar qué hace el otro. Pregúntale «¿cómo va?» y te lo cuenta, sin molestar al que trabaja.
-- **Dictar:** pulsa el micrófono, habla y pulsa **■**. El texto sale en el chat, para que lo corrijas antes de enviarlo. Usa el dictado de Claude Code: la voz la pasa a texto Anthropic, no gasta de tu plan y hace falta tu sesión, así que no va con clave API.
+- **Dictar:** pulsa en un chat, mantén el **espacio** mientras hablas y suéltalo, como en Claude Code. El texto sale en el chat, para que lo corrijas antes de enviarlo. Usa el dictado de Claude Code: la voz la pasa a texto Anthropic, no gasta de tu plan y hace falta tu sesión, así que no va con clave API.
 
-  <img src="DICTAR.png" alt="Dictar a un chat con el micrófono" width="560">
+  <img src="DICTAR.png" alt="Dictar a un chat manteniendo el espacio" width="560">
 
 - **Editar chats:** con clic derecho cambias el nombre, la carpeta, el modelo o el esfuerzo, o eliminas el chat.
 - **Nivel de esfuerzo:** elige en cada chat cuánto piensa Claude, de «Bajo» a «Máximo». Cuanto más alto, más tarda y más gasta.
