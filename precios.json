@@ -1,0 +1,9 @@
+{
+  "fecha": "2026-12-29",
+  "modelos": {
+    "opus": {"nombre": "Opus 5.6", "tramos": [{"hasta": null, "leer": 4, "escribir": 20}]},
+    "sonnet": {"nombre": "Sonnet 5.6", "tramos": [{"hasta": null, "leer": 2, "escribir": 10}]},
+    "haiku": {"nombre": "Haiku 5.5", "tramos": [{"hasta": 100000, "leer": 0.1, "escribir": 0.5},
+                                              {"hasta": null, "leer": 0.5, "escribir": 2.5}]}
+  }
+}

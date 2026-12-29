@@ -1,0 +1,245 @@
+"""python3 prueba_flujos.py — las reglas del tablón, con un Claude de mentira."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Conexion, Tablon
+
+
+class MotorFalso:
+    def __init__(self):
+        self.enviados, self.parados = [], []
+
+    def enviar(self, chat, texto, *_):
+        self.enviados.append((chat.nombre, texto))
+
+    def parar(self, chat_id):
+        self.parados.append(chat_id)
+
+
+class Pruebas(unittest.TestCase):
+    def setUp(self):
+        self.m = MotorFalso()
+        self.t = Tablon(self.m)
+        self.a, self.b = (self.t.poner_chat(Chat(n, "/tmp")).id for n in "AB")
+
+    def unir(self, x, y, activa=True):
+        c = self.t.unir(x, y)
+        if not c:  # dos opuestas: solo en tablones guardados de antes
+            c = Conexion(x, y)
+            self.t.conexiones[c.id] = c
+        c.activa = activa
+        return c
+
+    def test_apagada_no_envia(self):
+        self.assertFalse(self.t.unir(self.a, self.b).activa)
+        self.t.escribir(self.a, "hola")
+        self.t.terminado(self.a, True, "respuesta")
+        self.assertEqual(len(self.m.enviados), 1)
+
+    def test_encendida_envia_con_instruccion(self):
+        self.unir(self.a, self.b).instruccion = "Revísalo"
+        self.t.escribir(self.a, "hola")
+        self.t.terminado(self.a, True, "respuesta")
+        nombre, texto = self.m.enviados[1]
+        self.assertEqual(nombre, "B")
+        for trozo in ("«A»", "Revísalo", "respuesta", "No lo ha escrito el usuario"):
+            self.assertIn(trozo, texto)
+
+    def rodar(self, vueltas):
+        for i in range(vueltas):
+            for x in (self.a, self.b):
+                if self.t.estado[x] == TRABAJANDO:
+                    self.t.terminado(x, True, f"r{i}")
+
+    def test_circulo_sin_tope(self):
+        self.unir(self.a, self.b), self.unir(self.b, self.a)
+        self.t.escribir(self.a, "hola")
+        self.rodar(200)
+        self.assertEqual(len(self.m.enviados), 401)
+        self.assertFalse([m for c in self.t.chats.values() for m in c.mensajes if m[0] == "aviso"])
+
+    def test_parar_todo_corta_el_circulo(self):
+        self.unir(self.a, self.b), self.unir(self.b, self.a)
+        self.t.escribir(self.a, "hola")
+        self.t.escribir(self.b, "hola")
+        self.rodar(5)
+        n = len(self.m.enviados)
+        self.t.parar_todo()
+        for x in (self.a, self.b):
+            self.t.terminado(x, True, "llegó tarde")
+        self.rodar(5)
+        self.assertEqual((len(self.m.enviados), set(self.t.estado.values())), (n, {PARADO}))
+
+    def test_apagar_corta_el_circulo_y_su_cola(self):
+        c, _ = self.unir(self.a, self.b), self.unir(self.b, self.a)
+        self.t.escribir(self.b, "ocupado")
+        self.t.escribir(self.b, "mío")
+        self.t.escribir(self.a, "hola")
+        self.t.terminado(self.a, True, "para la cola de B")
+        self.t.apagar(c.id)
+        self.assertEqual(self.t.colas[self.b], [("mío", None)])
+        self.rodar(10)
+        self.assertFalse([t for n, t in self.m.enviados if n == "B" and "«A»" in t])
+        self.assertEqual(set(self.t.estado.values()), {PARADO})
+
+    def test_un_solo_sentido(self):
+        self.unir(self.a, self.b)
+        self.t.escribir(self.b, "hola")
+        self.t.terminado(self.b, True, "respuesta de B")
+        self.assertEqual(self.m.enviados, [("B", "hola")])
+        self.t.escribir(self.a, "hola")
+        self.rodar(5)
+        self.assertEqual([n for n, _t in self.m.enviados], ["B", "A", "B"])
+
+    def test_una_por_pareja_y_dar_la_vuelta(self):
+        c = self.unir(self.a, self.b)
+        c.instruccion = "x"
+        self.assertIsNone(self.t.unir(self.b, self.a))
+        self.t.dar_la_vuelta(c.id)
+        self.assertEqual((c.origen, c.destino, c.activa, c.instruccion), (self.b, self.a, False, "x"))
+        c.activa = True
+        self.t.escribir(self.a, "hola")
+        self.t.terminado(self.a, True, "r")
+        self.assertEqual(len(self.m.enviados), 1)
+
+    def test_circulo_de_tres(self):
+        d = self.t.poner_chat(Chat("D", "/tmp")).id
+        for x, y in ((self.a, self.b), (self.b, d), (d, self.a)):
+            self.t.unir(x, y).activa = True
+        self.t.escribir(self.a, "hola")
+        for x in (self.a, self.b, d):
+            self.t.terminado(x, True, "r")
+        self.assertEqual([n for n, _t in self.m.enviados], ["A", "B", "D", "A"])
+
+    def test_error_no_se_propaga(self):
+        self.unir(self.a, self.b)
+        self.t.escribir(self.a, "hola")
+        self.t.terminado(self.a, False, "límite de uso")
+        self.assertEqual(self.t.estado[self.a], ERROR)
+        self.assertEqual(len(self.m.enviados), 1)
+
+    def test_ocupado_hace_cola(self):
+        self.t.escribir(self.a, "1")
+        self.t.escribir(self.a, "2")
+        self.assertEqual(len(self.m.enviados), 1)
+        self.t.terminado(self.a, True, "r")
+        self.assertEqual(self.m.enviados[1], ("A", "2"))
+
+    def test_parar_todo(self):
+        c = self.unir(self.a, self.b)
+        self.t.escribir(self.a, "1")
+        self.t.escribir(self.a, "2")
+        self.t.parar_todo()
+        self.assertEqual((self.t.estado[self.a], c.activa), (PARANDO, False))
+        self.t.terminado(self.a, True, "llegó tarde")
+        self.assertEqual(len(self.m.enviados), 1)
+        self.assertEqual(self.t.estado[self.a], PARADO)
+
+    def test_unir_y_quitar(self):
+        self.assertIsNone(self.t.unir(self.a, self.a))
+        self.unir(self.a, self.b)
+        self.assertIsNone(self.t.unir(self.a, self.b))
+        self.t.escribir(self.a, "1")
+        self.t.quitar_chat(self.a)
+        self.assertFalse(self.t.conexiones)
+        self.t.terminado(self.a, True, "tarde")  # no falla
+
+    def test_guardar_y_cargar(self):
+        self.unir(self.a, self.b).instruccion = "ñ"
+        self.unir(self.b, self.a, False)
+        self.t.escribir(self.a, "a medias")
+        self.t.escribir(self.a, "en cola")
+        self.m.enviados.clear()
+        self.t.anotar(self.a, "tu", "hola")
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d) / "x" / "tablon.json"
+            self.t.guardar(ruta)
+            self.assertEqual(ruta.stat().st_mode & 0o777, 0o600)
+            otro = Tablon(self.m)
+            otro.cargar(ruta)
+        self.assertEqual(otro.chats, self.t.chats)
+        self.assertEqual([(c.activa, c.instruccion) for c in otro.conexiones.values()], [(True, "ñ"), (False, "")])
+        self.assertEqual((self.m.enviados, set(otro.estado.values())), ([], {PARADO}))
+        self.assertFalse(any(otro.colas.values()))
+
+
+    def test_permiso_antiguo_pasa_al_limitado(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d) / "t.json"
+            self.t.guardar(ruta)
+            datos = json.loads(ruta.read_text())
+            datos["max_envios"] = 6  # de cuando había un máximo: se ignora
+            for c, antiguo in zip(datos["chats"], (True, False)):
+                del c["libre"]
+                c["permiso_total"] = antiguo
+            ruta.write_text(json.dumps(datos))
+            otro = Tablon(self.m)
+            otro.cargar(ruta)
+        self.assertEqual([c.libre for c in otro.chats.values()], [True, False])
+
+
+    def test_hojas(self):
+        una = self.t.abierta
+        otra = self.t.nueva_hoja()
+        c = self.t.poner_chat(Chat("C", "/tmp", hoja=otra.id)).id
+        self.assertEqual((otra.nombre, self.t.chats[self.a].hoja), ("Tablón 2", una))
+        self.assertIsNone(self.t.unir(self.a, c))
+        self.t.escribir(c, "x")
+        self.t.parar_todo()
+        self.assertEqual(self.m.parados, [c])
+        self.t.quitar_chat(c)
+        self.t.quitar_hoja(una)
+        self.assertEqual(self.t.abierta, otra.id)
+        self.t.quitar_hoja(otra.id)
+        self.assertEqual([h.nombre for h in self.t.hojas], ["Tablón 1"])
+
+    def antiguo(self, d):
+        """Un archivo como los de antes de haber varios tablones."""
+        ruta = Path(d) / "tablon.json"
+        c = self.unir(self.a, self.b)
+        c.instruccion = "ñ"
+        self.t.chats[self.a].libre, self.t.chats[self.a].sin_aviso, self.t.chats[self.a].sesion = True, "/tmp", "s1"
+        self.t.anotar(self.a, "tu", "hola")
+        self.t.guardar(ruta)
+        datos = json.loads(ruta.read_text())
+        del datos["hojas"], datos["abierta"]
+        for x in datos["chats"]:
+            del x["hoja"]
+        ruta.write_text(json.dumps(datos))
+        return ruta, ruta.read_bytes(), datos
+
+    def test_convertir(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta, antes, datos = self.antiguo(d)
+            otro = Tablon(self.m)
+            otro.cargar(ruta)
+            self.assertEqual(ruta.read_bytes(), antes)
+            copia, = (Path(d) / "copias").glob("*/tablon.json")
+            self.assertEqual(copia.read_bytes(), antes)
+            otro.guardar(ruta)
+            nuevo = json.loads(ruta.read_text())
+            self.assertEqual([h["nombre"] for h in nuevo["hojas"]], ["Tablón 1"])
+            self.assertEqual({c.pop("hoja") for c in nuevo["chats"]}, {nuevo["abierta"]})
+            self.assertEqual((nuevo["chats"], nuevo["conexiones"]), (datos["chats"], datos["conexiones"]))
+            Tablon(self.m).cargar(ruta)
+            self.assertEqual(len(list((Path(d) / "copias").iterdir())), 1)
+
+    def test_convertir_con_fallos(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta, antes, _ = self.antiguo(d)
+            with mock.patch("flujos.shutil.copy2", side_effect=OSError("disco lleno")), self.assertRaises(OSError):
+                Tablon(self.m).cargar(ruta)
+            self.assertEqual(ruta.read_bytes(), antes)
+            otro = Tablon(self.m)
+            otro.cargar(ruta)
+            for fallo in ("flujos.os.fsync", "flujos.os.replace"):
+                with mock.patch(fallo, side_effect=OSError("disco lleno")), self.assertRaises(OSError):
+                    otro.guardar(ruta)
+                self.assertEqual(ruta.read_bytes(), antes)
+
+
+if __name__ == "__main__":
+    unittest.main()

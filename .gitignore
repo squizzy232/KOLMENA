@@ -1,0 +1,16 @@
+.venv/
+datos/
+__pycache__/
+*.pyc
+*.lock
+*.nuevo
+*.log
+.env
+.env.*
+*.pem
+*.key
+.claude/
+.vscode/
+.idea/
+build/
+dist/
