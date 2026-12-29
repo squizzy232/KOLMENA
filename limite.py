@@ -1,20 +1,24 @@
-"""El límite de los chats «libres en su carpeta»: qué pueden hacer sin preguntar.
+"""El límite de los chats «libres en su carpeta»: qué pueden hacer. Nunca preguntan.
 
 Bash lo encierra el sandbox de Claude Code (lo impone el sistema, con bwrap). Las demás herramientas
-no pasan por él: aquí se decide, ruta a ruta, cuáles van solas. Lo que no está claro, se pregunta.
+no pasan por él: aquí se decide, ruta a ruta, cuáles van solas. Lo que se sale del límite, o no está
+claro, se rechaza y claude se lo cuenta al usuario.
 """
+import ipaddress
 import json
 import os
 import re
 import shlex
 import site
+import socket
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 KOLMENA = Path(__file__).resolve().parent
 AVISO = KOLMENA / "aviso.py"  # el cartel que saca KOLMENA
 CASA = Path.home().resolve()
-# Para instalar cosas sin preguntar. Cualquier otro sitio de internet pide permiso.
+# Para instalar cosas. El resto de internet pasa por fuera(), que solo corta lo que está en este ordenador o su red.
 REPOSITORIOS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
                 "crates.io", "index.crates.io", "static.crates.io"]
 # Ni leer: claves, credenciales y navegadores
@@ -30,14 +34,14 @@ SECRETOS = [str(CASA / r) for r in (
     ".python_history", ".local/share/fish/fish_history", ".zsh_history")] + [str(KOLMENA / "datos")]
 # Las conversaciones de Claude Code: Bash no las lee. (Claude sí guarda ahí su memoria y sus resultados largos.)
 CHARLAS = [str(CASA / ".claude" / r) for r in ("projects", "history.jsonl", "file-history", "paste-cache")]
-# Archivos que otros programas ejecutan u obedecen después, ya sin límite: escribirlos se pregunta
+# Archivos que otros programas ejecutan u obedecen después, ya sin límite: no se escriben
 DELICADOS = {".git", ".claude", ".mcp.json", ".vscode", ".idea", ".husky", ".envrc", ".devcontainer",
              ".gitmodules", ".gitconfig", ".npmrc", ".yarnrc", ".cargo", ".bashrc", ".zshrc", ".profile"}
 ESCRIBEN = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 LEEN = {"Read": "file_path", "Glob": "path", "Grep": "path"}
 EJECUTAN = {"Bash", "Monitor", "PowerShell"}
-INOCENTES = {"TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "Agent", "Task", "WebSearch",
-             "ToolSearch"}
+INOCENTES = {"TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskOutput", "TaskStop", "Agent", "Task",
+             "WebSearch", "ToolSearch", "Skill", "EnterPlanMode", "ExitPlanMode"}
 
 
 def dentro(ruta, carpeta):
@@ -154,8 +158,21 @@ def pega(carpeta):
     return ""
 
 
+def _de_casa(sitio):
+    """Si es este ordenador o su red: ahí hay programas que harían cosas sin límite. Lo que no se encuentra, también."""
+    try:
+        return any(not ipaddress.ip_address(x[4][0].split("%")[0]).is_global for x in socket.getaddrinfo(sitio, None))
+    except (OSError, ValueError):
+        return True
+
+
+def _suya_de_claude(carpeta):
+    """Donde claude guarda la memoria y los resultados largos de esa carpeta."""
+    return (_casa_claude() / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(carpeta))).resolve()
+
+
 def fuera(herramienta, datos, carpeta):
-    """Por qué hay que preguntar al usuario, o "" si puede ir sola."""
+    """Por qué no puede hacerse, o "" si puede. Con sitios de internet tarda: los busca."""
     carpeta = Path(carpeta).resolve()
     if herramienta == "Bash":
         if datos.get("dangerouslyDisableSandbox"):
@@ -168,23 +185,33 @@ def fuera(herramienta, datos, carpeta):
             return "ruta rara"
         # resolve() sigue los enlaces simbólicos y los «..»
         ruta = (carpeta / Path(valor).expanduser()).resolve()
-        if not dentro(ruta, carpeta):
-            return "fuera de su carpeta"
         if any(dentro(ruta, Path(s)) for s in secretos()):
             return "datos privados"
+        suya = _suya_de_claude(carpeta)
         if herramienta in ESCRIBEN:
+            if dentro(ruta, suya / "memory") and ruta.suffix == ".md":
+                return ""
+            if not dentro(ruta, carpeta):
+                return "fuera de su carpeta"
             if dentro(ruta, KOLMENA):
                 return "archivos de KOLMENA"
             if any(dentro(ruta, r) for r in intocables(carpeta)):
                 return "KOLMENA o Claude Code lo ejecutan sin límite"
             if DELICADOS & set(ruta.relative_to(carpeta).parts):
                 return "archivo delicado"
-        elif herramienta == "Glob" and re.search(r"\.\.|~|\\|(^|[{,(|])\s*/", str(datos.get("pattern"))):
-            return "fuera de su carpeta"
+        elif any(dentro(ruta, Path(s)) for s in ("/proc", "/run", "/dev")):
+            return "datos de otros programas"
+        elif not dentro(ruta, suya) and any(dentro(ruta, c) or (herramienta != "Read" and dentro(c, ruta))
+                                            for c in (Path(s).resolve() for s in CHARLAS)):
+            return "conversaciones de otros chats"
         return ""
-    if herramienta == "SandboxNetworkAccess":
-        return "sitio de internet que no es un repositorio de paquetes"
-    return "" if herramienta in INOCENTES else "no se queda en su carpeta"
+    if herramienta in ("SandboxNetworkAccess", "WebFetch"):
+        try:
+            sitio = datos.get("host") or urlsplit(str(datos.get("url"))).hostname
+        except ValueError:
+            sitio = None
+        return "un sitio de este ordenador o de su red" if not sitio or _de_casa(sitio) else ""
+    return "" if herramienta in INOCENTES else "esa herramienta no se queda en su carpeta"
 
 
 def prohibido():
@@ -193,8 +220,9 @@ def prohibido():
     return {"deny": [f"Read(/{s}{fin})" for s in secretos() for fin in ("", "/**")]}
 
 
-SIN_SALIR = ("Con clave API, un chat libre no puede ejecutar nada fuera del límite de su carpeta: vería la clave. Hazlo "
-             "dentro o, si no se puede, dile al usuario que te quite «Libre en su carpeta» y lo vuelves a pedir.")
+SIN_SALIR = ("Este chat está libre en su carpeta y esto se sale de su límite, así que no se ha hecho. No se le ha preguntado "
+             "al usuario. Hazlo dentro del límite de otra forma; si no se puede, dile qué falta y que, para permitírtelo, te "
+             "quite «Libre en su carpeta».")
 
 
 def ejecuta(herramienta, datos):
@@ -206,7 +234,7 @@ def ajustes(carpeta, temporal):
     casa_run = f"/run/user/{os.getuid()}"
     return {
         "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
-        "allowUnsandboxedCommands": True, "excludedCommands": [],
+        "allowUnsandboxedCommands": False, "excludedCommands": [],
         "filesystem": {
             "allowWrite": [str(Path(carpeta).resolve()), temporal],
             "denyWrite": sorted({str(KOLMENA), *(str(r) for r in intocables(carpeta)
@@ -227,5 +255,6 @@ def entorno(temporal):
 
 
 INSTRUCCIONES = """Trabajas dentro de un límite puesto por el usuario: tu carpeta es {carpeta}. Dentro puedes
-trabajar sin preguntar; no escribas fuera. Instala todo dentro (python3 -m venv .venv y su pip, npm sin -g);
-nada global, ni sudo, ni pacman. Si algo no se puede hacer dentro, explica por qué antes de pedir permiso."""
+trabajar sin preguntar, y también leer fuera e ir a internet; no escribas fuera. Instala todo dentro (python3 -m venv .venv
+y su pip, npm sin -g); nada global, ni sudo, ni pacman. Lo que se sale del límite se rechaza solo, sin preguntar al usuario:
+busca otra forma o explícale qué falta."""

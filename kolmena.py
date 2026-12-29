@@ -21,9 +21,10 @@ import limite
 import precios
 from bienvenida import Bienvenida, en_hilo
 from conversaciones import Conversaciones
+from dictado import ABRIENDO, ESCRIBIENDO, OYENDO, QUIETO, Dictado
 from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Tablon
 from gasto import BarraGasto, DialogoTope, Gasto, abrir, hoy
-from motor import Motor
+from motor import ENCARGAR, MIRAR, Motor
 from uso import CADA, BarrasUso, LectorUso
 
 DATOS = Path(os.environ.get("KOLMENA_DATOS", Path(__file__).resolve().parent / "datos"))
@@ -32,6 +33,7 @@ FONDO, SUPERFICIE, SUPERFICIE2, BORDE, PUNTOS = "#0c0a14", "#15111f", "#1d1729",
 TEXTO, GRIS, ACENTO, ACENTO_CLARO = "#f1edff", "#8f87a8", "#8b3dff", "#a160ff"
 ROJO, AMARILLO, VERDE, AZUL = "#ff4d6d", "#ffd166", "#06d6a0", "#4cc9f0"
 NECESITA = "necesita"
+ESCRIBE = "Escribe a este chat…  (Mayús+Intro: otra línea)"
 AVISO_CLAVE = ("Ojo: esta orden no tiene límite de carpeta y podría pedir tu clave API al llavero. Permítela solo si "
                "entiendes lo que hace.")
 ESTADOS = {PARADO: ("Parado", GRIS), TRABAJANDO: ("Trabajando", ACENTO_CLARO), PARANDO: ("Parando", AMARILLO),
@@ -55,6 +57,8 @@ QPushButton:hover {{ background: {BORDE}; }}
 QPushButton:disabled {{ color: {GRIS}; }}
 QPushButton#principal {{ background: {ACENTO}; font-weight: bold; }}
 QPushButton#principal:hover {{ background: {ACENTO_CLARO}; }}
+QPushButton#justo, QPushButton#oyendo {{ padding: 7px 2px; }}
+QPushButton#oyendo {{ background: {ROJO}; color: {FONDO}; font-weight: bold; }}
 QPushButton#peligro {{ background: {ROJO}; color: {FONDO}; font-weight: bold; }}
 QPushButton#libre {{ background: transparent; border: 1px solid {ACENTO_CLARO}; color: {ACENTO_CLARO}; font-weight: bold; }}
 QPushButton#libre:hover {{ background: {BORDE}; }}
@@ -267,6 +271,23 @@ def icono_aviso():
     p.drawPoint(16, 24)
     p.end()
     return QIcon(mapa)
+
+
+def icono_microfono():
+    m = QPixmap(72, 72)
+    m.fill(Qt.transparent)
+    p = QPainter(m)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(ACENTO_CLARO))
+    p.drawRoundedRect(QRectF(25, 4, 22, 38), 11, 11)
+    p.setPen(QPen(QColor(ACENTO_CLARO), 6, Qt.SolidLine, Qt.RoundCap))
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(15, 14, 42, 40), 180 * 16, 180 * 16)
+    p.drawLine(QPointF(36, 54), QPointF(36, 66))
+    p.drawLine(QPointF(25, 67), QPointF(47, 67))
+    p.end()
+    return QIcon(m)
 
 
 class Pastilla(QWidget):
@@ -493,11 +514,16 @@ class Tarjeta(QFrame):
         self.zona = QVBoxLayout()
         caja.addLayout(self.zona)
         abajo = QHBoxLayout()
-        self.entrada = Entrada(placeholderText="Escribe a este chat…  (Mayús+Intro: otra línea)")
+        self.entrada = Entrada(placeholderText=ESCRIBE)
         self.entrada.setFixedHeight(58)
         self.entrada.enviar.connect(self.enviar)
         self.entrada.editar.connect(lambda: self.v.editar_chat(chat.id))
         abajo.addWidget(self.entrada, 1)
+        self.b_dictar = boton("", lambda: self.v.dictar(chat.id))
+        self.b_dictar.setIconSize(QSize(20, 20))
+        self.b_dictar.setFixedSize(46, 33)
+        self.b_dictar.setAccessibleName("Dictar")
+        abajo.addWidget(self.b_dictar)
         abajo.addWidget(boton("Enviar", self.enviar, "principal"))
         caja.addLayout(abajo)
         pie = QHBoxLayout()
@@ -519,6 +545,7 @@ class Tarjeta(QFrame):
         for quien, texto in chat.mensajes:
             self.poner(quien, texto)
         self.refrescar()
+        self.refrescar_dictado()
 
     def enviar(self):
         texto = self.entrada.toPlainText().strip()
@@ -527,6 +554,33 @@ class Tarjeta(QFrame):
         elif texto:
             self.entrada.clear()
             self.v.tablon.escribir(self.chat.id, texto)
+
+    def refrescar_dictado(self):
+        d = self.v.dictado
+        estado = d.estado if d.chat == self.chat.id else QUIETO
+        barras = round(d.nivel * 8)
+        texto, nombre, dentro, ayuda = {
+            QUIETO: ("", "", ESCRIBE, "Dictar con el micrófono"),
+            ABRIENDO: ("…", "justo", "Un momento, no hables todavía…", "Clic para dejarlo"),
+            OYENDO: ("■", "oyendo", f"Te escucho  {'▮' * barras}{'▯' * (8 - barras)}\nPulsa ■ al acabar", "Acabar y pasarlo a texto"),
+            ESCRIBIENDO: ("…", "justo", "Pasándolo a texto…", "Clic para dejarlo")}[estado]
+        self.entrada.setPlaceholderText(dentro)
+        self.b_dictar.setText(texto)
+        self.b_dictar.setIcon(self.v.icono_microfono if estado == QUIETO else QIcon())
+        self.b_dictar.setToolTip(ayuda)
+        self.b_dictar.setEnabled(d.estado == QUIETO or d.chat == self.chat.id)
+        if self.b_dictar.objectName() != nombre:
+            self.b_dictar.setObjectName(nombre)
+            self.b_dictar.style().unpolish(self.b_dictar)
+            self.b_dictar.style().polish(self.b_dictar)
+
+    def dictado(self, texto):
+        """Donde esté el cursor, sin enviarlo: así se puede corregir antes."""
+        cursor = self.entrada.textCursor()
+        antes = self.entrada.toPlainText()[:cursor.selectionStart()]
+        cursor.insertText((" " if antes and not antes[-1].isspace() else "") + texto)
+        self.entrada.setTextCursor(cursor)
+        self.entrada.setFocus()
 
     def poner(self, quien, texto):
         nombre, color = QUIEN[quien]
@@ -560,7 +614,7 @@ class Tarjeta(QFrame):
         self.b_avisar.style().polish(self.b_avisar)
         self.b_libre.setText("LIBRE EN SU CARPETA" if c.libre else "Dejar libre en su carpeta")
         self.b_libre.setObjectName("libre" if c.libre else "discreto")
-        self.b_libre.setToolTip("Dentro de su carpeta no pide permisos. Clic para quitárselo." if c.libre else
+        self.b_libre.setToolTip("No pide permisos, y no puede cambiar nada fuera de su carpeta. Clic para quitárselo." if c.libre else
                                 "Que trabaje sin preguntarte, sin salir de su carpeta")
         self.b_libre.style().unpolish(self.b_libre)
         self.b_libre.style().polish(self.b_libre)
@@ -618,37 +672,41 @@ class Tarjeta(QFrame):
 
 
 class Hilo(QGraphicsPathItem):
-    """Una conexión: gris y a rayas, apagada; roja, encendida. Un clic la enciende o la apaga."""
+    """Una conexión: gris y a rayas, apagada; roja, encendida. Un clic la enciende o la apaga. La punta grande es por
+    donde van los encargos; la azul del otro lado, lo que el primero ve del segundo."""
 
     def __init__(self, conexion, ventana):
         super().__init__()
         self.c, self.v = conexion, ventana
         self.luces = []  # envíos que se están viendo pasar
-        self.inicio, self.punta, self.medio, self.pildora = QPointF(), QPolygonF(), QPointF(), QRectF()
+        self.inicio, self.medio, self.pildora = QPointF(), QPointF(), QRectF()
+        self.punta, self.vuelta = QPolygonF(), QPolygonF()
         self.setCursor(Qt.PointingHandCursor)
         self.setZValue(-1)  # por detrás de las tarjetas: que no les tape los botones
         self.recolocar()
 
-    def lanzar_luz(self):
-        """Un envío: la luz va del que envía al que recibe. Solo es dibujo, el mensaje ya ha salido."""
+    def lanzar_luz(self, atras=False):
+        """Un envío, o uno que mira al otro: la luz va hacia el que se entera. Solo es dibujo, ya ha pasado."""
         def acabar():
             self.luces.remove(luz)
             self.update()
             if self.scene():  # por si la han borrado mientras tanto
-                self.v.destello(self.c.destino)
+                self.v.destello(self.c.origen if atras else self.c.destino)
         luz = animar(850, lambda _t: self.update(), acabar)
+        luz.atras = atras
         self.luces.append(luz)
 
-    def _pintar_luz(self, p, t):
+    def _pintar_luz(self, p, t, atras):
+        claro, fuerte = (AZUL, AZUL) if atras else (ACENTO_CLARO, ACENTO)
         p.setPen(Qt.NoPen)
         for i in range(14, -1, -1):  # la estela, de atrás hacia delante
             lugar = t - i * 0.012
             if lugar < 0:
                 continue
-            punto, radio = self.path().pointAtPercent(lugar), 17 - i * 0.9
+            punto, radio = self.path().pointAtPercent(1 - lugar if atras else lugar), 17 - i * 0.9
             brillo = QRadialGradient(punto, radio)
             fuerza = 1 - i / 15
-            for donde, color, alfa in ((0, "#ffffff" if i == 0 else ACENTO_CLARO, 1), (0.35, ACENTO_CLARO, 0.8), (1, ACENTO, 0)):
+            for donde, color, alfa in ((0, "#ffffff" if i == 0 else claro, 1), (0.35, claro, 0.8), (1, fuerte, 0)):
                 tono = QColor(color)
                 tono.setAlphaF(alfa * fuerza)
                 brillo.setColorAt(donde, tono)
@@ -663,13 +721,15 @@ class Hilo(QGraphicsPathItem):
     def recolocar(self):
         self.prepareGeometryChange()
         origen, destino = (html.escape(self.v.tablon.chats[i].nombre) for i in (self.c.origen, self.c.destino))
-        self.setToolTip(f"<b>«{origen}» → «{destino}»</b>, solo en ese sentido.<br>"
+        self.setToolTip(f"<b>«{origen}» puede encargar cosas a «{destino}»</b>, solo en ese sentido.<br>"
+                        "Los dos pueden ver lo que hace el otro.<br>"
                         "Clic: encender o apagar. Clic derecho: instrucción o borrar.")
         a, b = self.v.caja(self.c.origen), self.v.caja(self.c.destino)
         self.inicio = QPointF(a.right(), a.top() + self.v.enchufe(self.c, "origen"))
         fin = QPointF(b.left(), b.top() + self.v.enchufe(self.c, "destino"))
         self.setPath(curva(self.inicio, fin, max(a.bottom(), b.bottom()) + 45 + fin.y() - b.top() - 28))
         self.punta = QPolygonF([fin, fin + QPointF(-22, -10), fin + QPointF(-22, 10)])
+        self.vuelta = QPolygonF([self.inicio, self.inicio + QPointF(18, -8), self.inicio + QPointF(18, 8)])
         self.medio = self.path().pointAtPercent(0.5)
         ancho = 7.6 * len(self.letrero()) + 26
         self.pildora = QRectF(self.medio.x() - ancho / 2, self.medio.y() - 13, ancho, 26)
@@ -693,7 +753,11 @@ class Hilo(QGraphicsPathItem):
         p.setPen(QPen(color, 1.5))
         p.setBrush(color)
         p.drawPolygon(self.punta)
-        p.drawEllipse(self.inicio, 5, 5)
+        azul = QColor(AZUL if self.c.activa else GRIS)
+        p.setPen(QPen(azul, 1.5))
+        p.setBrush(azul)
+        p.drawPolygon(self.vuelta)
+        p.setPen(QPen(color, 1.5))
         p.setBrush(QColor(FONDO))
         p.drawRoundedRect(self.pildora, 13, 13)
         p.setPen(QColor(TEXTO if self.c.activa else GRIS))
@@ -703,7 +767,7 @@ class Hilo(QGraphicsPathItem):
         p.setFont(letra)
         p.drawText(self.pildora, Qt.AlignCenter, self.letrero())
         for luz in self.luces:
-            self._pintar_luz(p, luz.currentValue())
+            self._pintar_luz(p, luz.currentValue(), luz.atras)
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
@@ -884,8 +948,14 @@ class Ventana(QMainWindow):
         self.elegida = conexion.leer(DATOS)  # antes de guardar: así se sabe si ya había tablones
         self.gasto = self.motor.gasto = Gasto(DATOS)
         self.cartel, self.en_cartel = None, []  # el cartel abierto y los chats que nombra
+        self.icono_microfono = icono_microfono()
+        self.dictado, self.dictado_antes = Dictado(DATOS, self), QUIETO
+        self.dictado.cambiado.connect(self._dictado_cambia)
+        self.dictado.dicho.connect(lambda i, texto: i in self.tarjetas and self.tarjetas[i].dictado(texto))
+        self.dictado.pega.connect(lambda texto: mensaje(self, QMessageBox.Information, "Dictar", texto).open())
         self.tope_avisado = None  # (día, tope) del último aviso
         self.tablon = Tablon(self.motor, self._cambiado, self._mensaje, self._enviado, self.puede_enviar)
+        self.motor.mirar, self.motor.recordar = self.tablon.ver, self.tablon.recordatorio
         self.tarjetas, self.cajas, self.hilos = {}, {}, {}
         self.destellos = {}  # chat: (animación, marco)
         self.capa, self.hilo_suelto = 1, None
@@ -938,6 +1008,8 @@ class Ventana(QMainWindow):
         self.motor.uso.connect(self._uso)
         self.motor.permiso.connect(self._permiso)
         self.motor.permiso_fuera.connect(self._permiso_fuera)
+        self.motor.mirado.connect(self._mirado)
+        self.motor.encargo.connect(self._encargo)
         self.motor.terminado.connect(self._terminado)
         self.motor.terminado.connect(lambda *_: self._pedir_uso())
         self.conectar(self.elegida)
@@ -1169,6 +1241,11 @@ class Ventana(QMainWindow):
             self.guardar_luego()
 
     def _uso(self, chat_id, herramienta, datos):
+        if herramienta == ENCARGAR:  # se anota al salir, en _encargo
+            return
+        if herramienta == MIRAR:
+            self.tablon.anotar(chat_id, "uso", f"👁 Mira a «{datos['chat']}»" if datos.get("chat") else "👁 Mira a los chats unidos")
+            return
         detalle = next((str(datos[k]) for k in ("command", "file_path", "pattern", "url", "description") if k in datos), "")
         self.tablon.anotar(chat_id, "uso", f"⚙ {herramienta} {detalle[:200]}")
 
@@ -1202,6 +1279,24 @@ class Ventana(QMainWindow):
         except OSError:
             self.tablon.anotar(chat_id, "aviso", "No se ha podido sacar el cartel.")
 
+    # ---------- Dictar ----------
+    def _dictado_cambia(self, chat_id):
+        if self.dictado.estado == OYENDO and chat_id in self.tarjetas:  # muchas veces por segundo: solo la suya
+            self.tarjetas[chat_id].refrescar_dictado()
+        if self.dictado.estado != self.dictado_antes:
+            self.dictado_antes = self.dictado.estado
+            for t in self.tarjetas.values():
+                t.refrescar_dictado()
+
+    def dictar(self, chat_id):
+        d = self.dictado
+        if d.estado == OYENDO:
+            d.acabar()
+        elif d.estado != QUIETO:
+            d.cancelar()
+        else:
+            d.empezar(chat_id, self.elegida)
+
     def cambiar_avisar(self, chat_id):
         c = self.tablon.chats[chat_id]
         c.avisar = not c.avisar
@@ -1232,6 +1327,16 @@ class Ventana(QMainWindow):
 
     def _enviado(self, conexion_id):
         self.hilos[conexion_id].lanzar_luz()
+
+    def _encargo(self, chat_id, nombre, texto, contestar):
+        bien, respuesta = self.tablon.encargar(chat_id, nombre, texto)
+        self.tablon.anotar(chat_id, "uso", f"➜ Encargo para «{nombre}»:\n{texto}" if bien else f"➜ {respuesta}")
+        contestar((bien, respuesta))
+
+    def _mirado(self, chat_id, conexiones):
+        for i in conexiones:
+            if i in self.hilos:  # del que se mira al que mira
+                self.hilos[i].lanzar_luz(self.hilos[i].c.origen == chat_id)
 
     def destello(self, chat_id):
         """El borde de la tarjeta se enciende y se apaga: le acaba de llegar algo."""
@@ -1341,9 +1446,9 @@ class Ventana(QMainWindow):
     def _advertir_libre(self, nombre, carpeta):
         """(si acepta, si no quiere volver a ver la advertencia en este chat)"""
         texto = (f"«{nombre}» podrá crear, cambiar, borrar, ejecutar e instalar sin preguntarte, pero solo "
-                  f"dentro de:\n{carpeta}\n\nPara salir de ahí o conectarse a sitios que no sean repositorios de "
-                  "paquetes, te pedirá permiso. Todo lo que hay dentro queda en sus manos, también si el encargo "
-                  "le llega de otro chat unido.\n\nEmpieza con su próximo mensaje y sigue así al reabrir, hasta "
+                  f"dentro de:\n{carpeta}\n\nTambién podrá leer fuera, menos tus claves y datos privados, e ir a cualquier "
+                  "sitio de internet. Lo demás no lo hará: te dirá qué falta. Todo lo que hay dentro queda en sus manos, "
+                  "también si el encargo le llega de otro chat unido.\n\nEmpieza con su próximo mensaje y sigue así al reabrir, hasta "
                   "que se lo quites con este botón.\n\n¿Dejarlo libre en su carpeta?")
         d = mensaje(self, QMessageBox.Warning, "Libre en su carpeta", texto, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         casilla = QCheckBox("No volver a mostrar en este chat")
@@ -1378,6 +1483,8 @@ class Ventana(QMainWindow):
         self.quitar_chat(chat_id)
 
     def quitar_chat(self, chat_id):
+        if self.dictado.chat == chat_id:
+            self.dictado.cancelar()
         self.motor.cerrar_chat(chat_id)
         self.tablon.quitar_chat(chat_id)
         for i in [i for i in self.hilos if i not in self.tablon.conexiones]:
@@ -1485,8 +1592,8 @@ class Ventana(QMainWindow):
 
     def editar_instruccion(self, conexion_id):
         c = self.tablon.conexiones[conexion_id]
-        texto, bien = QInputDialog.getMultiLineText(self, "Instrucción", "Qué debe hacer el segundo chat con lo que "
-                                                    "le llega (puede quedar vacío):", c.instruccion)
+        texto, bien = QInputDialog.getMultiLineText(self, "Instrucción", "Para qué es esta conexión. Por ejemplo: "
+                                                    "«Cuando acabes algo, que busque fallos». Puede quedar vacío:", c.instruccion)
         if bien:
             c.instruccion = texto.strip()
             self.hilos[conexion_id].recolocar()
@@ -1522,6 +1629,7 @@ class Ventana(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No).exec() != QMessageBox.Yes:
             ev.ignore()
             return
+        self.dictado.cancelar()
         self.tablon.parar_chats()
         self._reloj.stop()
         self.guardar()

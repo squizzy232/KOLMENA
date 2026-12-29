@@ -58,24 +58,29 @@ La primera vez eliges cómo conectarte: con tu sesión de Claude Code o con una 
    <img src="ESFUERZO.png" alt="Crear un chat y elegir su esfuerzo" width="560">
 
 2. Para unir dos chats, arrastra **⬤➜** de uno a otro.
-3. Haz clic en la conexión para encenderla. Desde ese momento, cada respuesta del primero le llega al segundo.
+3. Haz clic en la conexión para encenderla. Desde ese momento, el primero puede encargarle cosas al segundo, y los dos pueden ver qué hace el otro.
 
 Tus tablones y conversaciones se guardan en `datos/`, junto al programa: no compartas esa carpeta. La clave API nunca se guarda ahí.
 
 ## Funciones
 
 - **Tablones:** ten varios y cambia de uno a otro. Los chats de los que no ves siguen trabajando.
-- **Conexiones:** van en un solo sentido. Con clic derecho les pones una instrucción, como «Busca fallos».
+- **Conexiones:** los encargos van en un solo sentido, el de la flecha grande. Cada chat decide cuándo hace falta encargar algo: si solo charlas con él, no manda nada. Con clic derecho le dices para qué es la conexión, como «Cuando acabes algo, que busque fallos».
+- **Enterarse de lo demás:** con la conexión encendida, cada chat puede mirar qué hace el otro. Pregúntale «¿cómo va?» y te lo cuenta, sin molestar al que trabaja.
+- **Dictar:** pulsa el micrófono, habla y pulsa **■**. El texto sale en el chat, para que lo corrijas antes de enviarlo. Usa el dictado de Claude Code: la voz la pasa a texto Anthropic, no gasta de tu plan y hace falta tu sesión, así que no va con clave API.
+
+  <img src="DICTAR.png" alt="Dictar a un chat con el micrófono" width="560">
+
 - **Editar chats:** con clic derecho cambias el nombre, la carpeta, el modelo o el esfuerzo, o eliminas el chat.
 - **Nivel de esfuerzo:** elige en cada chat cuánto piensa Claude, de «Bajo» a «Máximo». Cuanto más alto, más tarda y más gasta.
 - **Conversaciones anteriores:** el botón **↺** sigue una copia de una conversación de Claude Code. La original no cambia.
 - **Avisar al terminar:** con **🔔** encendido, sale un cartel cuando ese chat termina.
 - **Permisos:** cuando un chat necesita permiso, su tarjeta se pone amarilla y decides tú.
-- **Libre en su carpeta:** deja que un chat trabaje sin preguntarte dentro de su carpeta. Para salir de ella, te pide permiso. Con clave API no puede ejecutar órdenes fuera, ni con permiso, porque verían la clave.
+- **Libre en su carpeta:** deja que un chat trabaje sin pedirte permiso nunca. Puede cambiar lo que hay en su carpeta, leer fuera de ella (menos claves y datos privados) e ir a internet. Lo demás no lo hace: te dice qué falta.
 - **Gasto:** con tu sesión, ves cuánto llevas usado de tu plan. Con clave API, el gasto aproximado, los precios de cada modelo y un tope diario.
 - **PARAR TODO:** para los chats y apaga las conexiones de todos los tablones.
 
-**Ojo con el gasto:** los chats unidos en círculo siguen hablando, y gastando, hasta que los paras, apagas una conexión o llegan al tope. El tope diario puede pasarse un poco: pon también un límite en la consola de Anthropic.
+**Ojo con el gasto:** los chats unidos en círculo pueden seguir haciéndose encargos, y gastando, hasta que los paras, apagas una conexión o llegan al tope. El tope diario puede pasarse un poco: pon también un límite en la consola de Anthropic.
 
 KOLMENA no es un producto de Anthropic ni tiene relación con esa empresa.
 

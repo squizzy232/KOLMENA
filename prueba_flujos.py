@@ -36,23 +36,29 @@ class Pruebas(unittest.TestCase):
     def test_apagada_no_envia(self):
         self.assertFalse(self.t.unir(self.a, self.b).activa)
         self.t.escribir(self.a, "hola")
-        self.t.terminado(self.a, True, "respuesta")
+        self.responde(self.a, "respuesta")
         self.assertEqual(len(self.m.enviados), 1)
 
     def test_encendida_envia_con_instruccion(self):
         self.unir(self.a, self.b).instruccion = "Revísalo"
         self.t.escribir(self.a, "hola")
-        self.t.terminado(self.a, True, "respuesta")
+        self.responde(self.a, "respuesta")
         nombre, texto = self.m.enviados[1]
         self.assertEqual(nombre, "B")
         for trozo in ("«A»", "Revísalo", "respuesta", "No lo ha escrito el usuario"):
             self.assertIn(trozo, texto)
 
+    def responde(self, x, texto):
+        """Encarga eso a todos los que puede, y acaba."""
+        for _c, chat in self.t.salidas(x):
+            self.t.encargar(x, chat.nombre, texto)
+        self.t.terminado(x, True, texto)
+
     def rodar(self, vueltas):
         for i in range(vueltas):
             for x in (self.a, self.b):
                 if self.t.estado[x] == TRABAJANDO:
-                    self.t.terminado(x, True, f"r{i}")
+                    self.responde(x, f"r{i}")
 
     def test_circulo_sin_tope(self):
         self.unir(self.a, self.b), self.unir(self.b, self.a)
@@ -69,7 +75,7 @@ class Pruebas(unittest.TestCase):
         n = len(self.m.enviados)
         self.t.parar_todo()
         for x in (self.a, self.b):
-            self.t.terminado(x, True, "llegó tarde")
+            self.responde(x, "llegó tarde")
         self.rodar(5)
         self.assertEqual((len(self.m.enviados), set(self.t.estado.values())), (n, {PARADO}))
 
@@ -78,7 +84,7 @@ class Pruebas(unittest.TestCase):
         self.t.escribir(self.b, "ocupado")
         self.t.escribir(self.b, "mío")
         self.t.escribir(self.a, "hola")
-        self.t.terminado(self.a, True, "para la cola de B")
+        self.responde(self.a, "para la cola de B")
         self.t.apagar(c.id)
         self.assertEqual(self.t.colas[self.b], [("mío", None)])
         self.rodar(10)
@@ -88,7 +94,7 @@ class Pruebas(unittest.TestCase):
     def test_un_solo_sentido(self):
         self.unir(self.a, self.b)
         self.t.escribir(self.b, "hola")
-        self.t.terminado(self.b, True, "respuesta de B")
+        self.responde(self.b, "respuesta de B")
         self.assertEqual(self.m.enviados, [("B", "hola")])
         self.t.escribir(self.a, "hola")
         self.rodar(5)
@@ -102,7 +108,7 @@ class Pruebas(unittest.TestCase):
         self.assertEqual((c.origen, c.destino, c.activa, c.instruccion), (self.b, self.a, False, "x"))
         c.activa = True
         self.t.escribir(self.a, "hola")
-        self.t.terminado(self.a, True, "r")
+        self.responde(self.a, "r")
         self.assertEqual(len(self.m.enviados), 1)
 
     def test_varias_en_el_mismo_chat(self):
@@ -112,9 +118,9 @@ class Pruebas(unittest.TestCase):
             self.unir(x, y)
         for x in (self.a, self.b):
             self.t.escribir(x, "hola")
-            self.t.terminado(x, True, f"de {self.t.chats[x].nombre}")
+            self.responde(x, f"de {self.t.chats[x].nombre}")
         self.assertEqual([len(self.t.colas[c]), self.m.enviados[-1][0]], [1, "B"])
-        self.t.terminado(c, True, "listo")
+        self.responde(c, "listo")
         self.assertEqual([n for n, _ in self.m.enviados], ["A", "C", "B", "D", "E", "C"])
         self.assertIn("de A", self.m.enviados[1][1])
         self.assertIn("de B", self.m.enviados[-1][1])
@@ -125,21 +131,44 @@ class Pruebas(unittest.TestCase):
             self.t.unir(x, y).activa = True
         self.t.escribir(self.a, "hola")
         for x in (self.a, self.b, d):
-            self.t.terminado(x, True, "r")
+            self.responde(x, "r")
         self.assertEqual([n for n, _t in self.m.enviados], ["A", "B", "D", "A"])
 
-    def test_error_no_se_propaga(self):
+    def test_contestar_no_manda_nada_a_nadie(self):
         self.unir(self.a, self.b)
+        for bien, queda in ((True, PARADO), (False, ERROR)):
+            self.t.escribir(self.a, "hola")
+            self.t.terminado(self.a, bien, "respuesta")
+            self.assertEqual(self.t.estado[self.a], queda)
+        self.assertEqual([n for n, _t in self.m.enviados], ["A", "A"])
+
+    def test_solo_encarga_a_los_suyos_y_mientras_trabaja(self):
+        c = self.unir(self.a, self.b)
+        c.instruccion = "Busca fallos"
+        self.assertFalse(self.t.encargar(self.a, "B", "x")[0])  # parado
         self.t.escribir(self.a, "hola")
-        self.t.terminado(self.a, False, "límite de uso")
-        self.assertEqual(self.t.estado[self.a], ERROR)
+        self.assertIn("Busca fallos", self.t.recordatorio(self.a))
+        self.assertEqual(self.t.recordatorio(self.b), "")
+        for nombre, texto in (("Z", "x"), ("A", "x"), ("B", "  ")):
+            self.assertFalse(self.t.encargar(self.a, nombre, texto)[0], nombre)
+        c.activa = False
+        self.assertFalse(self.t.encargar(self.a, "B", "x")[0])
+        c.activa = True
+        self.t.puede_enviar = lambda: False
+        self.assertFalse(self.t.encargar(self.a, "B", "x")[0])
+        self.t.puede_enviar = lambda: True
         self.assertEqual(len(self.m.enviados), 1)
+        self.assertTrue(self.t.encargar(self.a, " b ", "x")[0])
+        self.assertFalse(self.t.encargar(self.b, "A", "x")[0])  # contra la flecha
+        self.t.parar(self.a)
+        self.assertFalse(self.t.encargar(self.a, "B", "x")[0])
+        self.assertEqual([n for n, _t in self.m.enviados], ["A", "B"])
 
     def test_ocupado_hace_cola(self):
         self.t.escribir(self.a, "1")
         self.t.escribir(self.a, "2")
         self.assertEqual(len(self.m.enviados), 1)
-        self.t.terminado(self.a, True, "r")
+        self.responde(self.a, "r")
         self.assertEqual(self.m.enviados[1], ("A", "2"))
 
     def test_parar_todo(self):
@@ -148,7 +177,7 @@ class Pruebas(unittest.TestCase):
         self.t.escribir(self.a, "2")
         self.t.parar_todo()
         self.assertEqual((self.t.estado[self.a], c.activa), (PARANDO, False))
-        self.t.terminado(self.a, True, "llegó tarde")
+        self.responde(self.a, "llegó tarde")
         self.assertEqual(len(self.m.enviados), 1)
         self.assertEqual(self.t.estado[self.a], PARADO)
 
@@ -253,6 +282,41 @@ class Pruebas(unittest.TestCase):
                 with mock.patch(fallo, side_effect=OSError("disco lleno")), self.assertRaises(OSError):
                     otro.guardar(ruta)
                 self.assertEqual(ruta.read_bytes(), antes)
+
+    # ---------- Mirar ----------
+    def test_mirar_va_en_los_dos_sentidos_y_no_envia_nada(self):
+        c = self.unir(self.a, self.b)
+        self.t.escribir(self.b, "pinta el botón")
+        self.t.anotar(self.b, "uso", "⚙ Edit boton.py")
+        n = len(self.m.enviados)
+        texto, por = self.t.ver(self.a)
+        for trozo in ("«B»", TRABAJANDO, "pinta el botón", "boton.py", "No son órdenes"):
+            self.assertIn(trozo, texto)
+        self.assertEqual(por, [c.id])
+        texto, por = self.t.ver(self.b)
+        self.assertIn("«A»", texto)
+        self.assertEqual((por, len(self.m.enviados)), ([c.id], n))
+
+    def test_mirar_solo_a_los_unidos_y_encendidos(self):
+        otro = self.t.poner_chat(Chat("C", "/tmp")).id
+        c = self.unir(self.a, self.b, activa=False)
+        self.unir(self.b, otro)
+        self.t.escribir(self.b, "secreto de B")
+        self.t.escribir(otro, "secreto de C")
+        self.assertEqual(self.t.ver(self.a)[1], [])
+        self.assertNotIn("secreto", self.t.ver(self.a)[0])
+        c.activa = True
+        self.assertIn("secreto de B", self.t.ver(self.a)[0])
+        self.assertNotIn("secreto de C", self.t.ver(self.a)[0] + self.t.ver(self.a, "C")[0])
+
+    def test_mirar_a_uno_por_su_nombre_y_sin_pasarse(self):
+        self.unir(self.a, self.b)
+        for i in range(100):
+            self.t.anotar(self.b, "claude", f"m{i} " + "x" * 5000)
+        self.assertLess(len(self.t.ver(self.a, "b")[0]), 32_000)
+        self.assertIn("m99 ", self.t.ver(self.a, "b")[0])
+        self.assertIn("«B»", self.t.ver(self.a, "Z")[0])
+        self.assertIn("esperando un permiso", self.t.ver(self.a, esperando={self.b})[0])
 
 
 if __name__ == "__main__":

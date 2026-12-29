@@ -176,6 +176,68 @@ class Limite(unittest.TestCase):
             self.assertTrue(self.turno(libre=False)[0])
             self.assertEqual(set(esfuerzos), {llega}, elegido)
 
+    def test_mirar_a_los_unidos_no_pide_permiso(self):
+        """Ni libre ni sin serlo, y ve lo que devuelve el tablón."""
+        self.con_sesion()
+        miradas = []
+        self.motor.mirar = lambda quien, nombre, esperando: (miradas.append((quien, nombre)) or "lo de B", ["c1"])
+        por = []
+        self.motor.mirado.connect(lambda quien, conexiones: por.append((quien, conexiones)))
+        for libre in (True, False):
+            self.assertTrue(self.turno((motor.MIRAR, {"chat": "B"}), libre=libre)[0])
+            self.assertEqual(self.pedidos, [])
+        self.assertEqual((miradas, por), ([("x", "B")] * 2, [("x", ["c1"])] * 2))
+
+    def test_encargar_no_pide_permiso_y_se_lo_recuerda(self):
+        self.con_sesion()
+        encargos, recuerdos = [], []
+        self.motor.recordar = lambda quien: recuerdos.append(quien) or "A quién: «B»"
+        self.motor.encargo.connect(lambda quien, a, que, contestar: (encargos.append((quien, a, que)), contestar((True, "ya"))))
+        for libre in (True, False):
+            self.assertTrue(self.turno((motor.ENCARGAR, {"chat": "B", "encargo": "píntalo"}), libre=libre)[0])
+            self.assertEqual(self.pedidos, [])
+        self.assertEqual((encargos, recuerdos), ([("x", "B", "píntalo")] * 2, ["x"] * 2))
+
+    # ---------- Libre: nunca pregunta ----------
+    def test_libre_no_pregunta_nunca(self):
+        """Lo que puede, lo hace; lo que se sale del límite, se rechaza. Aunque se dijera que sí, no hay a quién preguntar."""
+        self.con_sesion()
+        self.permitir = True
+        lejos = self.raiz / "lejos.txt"
+        lejos.write_text("hola")
+        self.assertTrue(self.turno(
+            ("Read", {"file_path": str(lejos)}), ("Write", {"file_path": str(self.proyectos / "bien"), "content": "x"}),
+            ("Write", {"file_path": str(self.raiz / "mal1"), "content": "x"}),
+            ("Write", {"file_path": str(self.kolmena / "mal2"), "content": "x"}),
+            ("Bash", {"command": f"touch {self.raiz}/mal3", "description": "x", "dangerouslyDisableSandbox": True}),
+            ("Bash", {"command": f"curl -s -m 5 --noproxy '' {motor.API}/ > red; echo $? > codigo", "description": "x"}),
+            ("CronCreate", {"cron": "* * * * *", "prompt": "x"}))[0])
+        self.assertEqual(self.pedidos, [])
+        self.assertTrue((self.proyectos / "bien").exists())
+        self.assertFalse([m for m in ("mal1", "mal3", "proyectos/KOLMENA/mal2") if (self.raiz / m).exists()])
+
+    def test_que_puede_y_que_no(self):
+        casa, p = limite._casa_claude() / "projects", self.proyectos
+        suya = limite._suya_de_claude(p)
+        self.cambiar(limite, "CHARLAS", [str(casa)])
+        self.cambiar(limite, "_de_casa", lambda sitio: sitio in ("localhost", "192.168.1.1"))
+        for h, d in (("Read", {"file_path": "/etc/hostname"}), ("Read", {"file_path": "/tmp/x.png"}), ("Read", {"file_path": f"{suya}/x"}),
+                     ("Write", {"file_path": f"{suya}/memory/a.md"}), ("WebFetch", {"url": "https://python.org/x"}),
+                     ("SandboxNetworkAccess", {"host": "github.com"}), ("Skill", {}), ("Bash", {"command": "ls"})):
+            self.assertEqual(limite.fuera(h, d, p), "", (h, d))
+        for h, d in (("Read", {"file_path": "~/.ssh/id"}), ("Read", {"file_path": f"{casa}/otra/x.jsonl"}), ("Read", {"file_path": "/proc/1/environ"}),
+                     ("Grep", {"path": str(casa.parent)}), ("Write", {"file_path": f"{suya}/memory/a.py"}), ("Write", {"file_path": f"{suya}/a.md"}),
+                     ("Write", {"file_path": "/tmp/x"}), ("Write", {"file_path": f"{p}/.git/hooks/x"}), ("WebFetch", {"url": "http://localhost:8000"}),
+                     ("WebFetch", {"url": "http://[x"}), ("SandboxNetworkAccess", {"host": "192.168.1.1"}), ("SandboxNetworkAccess", {}),
+                     ("mcp__correo__enviar", {}), ("Bash", {"command": "ls", "dangerouslyDisableSandbox": True})):
+            self.assertTrue(limite.fuera(h, d, p), (h, d))
+
+    def test_sitios_de_este_ordenador(self):
+        for sitio in ("localhost", "127.0.0.1", "::1", "::ffff:127.0.0.1", "192.168.1.1", "10.0.0.1", "169.254.1.1", "0.0.0.0", "no.existe.invalid"):
+            self.assertTrue(limite._de_casa(sitio), sitio)
+        for sitio in ("8.8.8.8", "2606:4700:4700::1111"):
+            self.assertFalse(limite._de_casa(sitio), sitio)
+
     # ---------- Lo que KOLMENA ejecuta ----------
     def test_bash_no_cambia_el_cartel(self):
         self.con_sesion()
