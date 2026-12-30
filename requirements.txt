@@ -1,2 +1,5 @@
 claude-agent-sdk==0.2.205
 PySide6
+# Para la terminal KERMINAL
+pyte==0.8.2
+wcwidth==0.9.6

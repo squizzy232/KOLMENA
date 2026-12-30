@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QFileDialog, QFormLayout, QFrame, QGraphicsItem, QGraphicsPathItem,
                                QGraphicsProxyWidget, QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-                               QRadioButton, QScrollArea, QTabBar, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+                               QRadioButton, QScrollArea, QTabBar, QTextBrowser, QToolButton, QVBoxLayout, QWidget, QSplitter)
 
 import conexion
 import limite
@@ -22,10 +22,13 @@ import precios
 from bienvenida import Bienvenida, en_hilo
 from conversaciones import Conversaciones
 from dictado import ABRIENDO, ESCRIBIENDO, OYENDO, QUIETO, Dictado
-from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Tablon
+from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Kerminal, Tablon
 from gasto import BarraGasto, DialogoTope, Gasto, abrir, hoy
 from motor import ENCARGAR, MIRAR, Motor
 from uso import CADA, BarrasUso, LectorUso
+
+sys.path.append(str(Path(__file__).resolve().parent / "KERMINAL-KOLMENA"))
+import tarjeta  # noqa: E402
 
 DATOS = Path(os.environ.get("KOLMENA_DATOS", Path(__file__).resolve().parent / "datos"))
 # La misma paleta que el tablón de IBERUS
@@ -656,8 +659,8 @@ class Tarjeta(QFrame):
         self.b_avisar.style().polish(self.b_avisar)
         self.b_libre.setText("LIBRE EN SU CARPETA" if c.libre else "Dejar libre en su carpeta")
         self.b_libre.setObjectName("libre" if c.libre else "discreto")
-        self.b_libre.setToolTip("No pide permisos, y no puede cambiar nada fuera de su carpeta. Clic para quitárselo." if c.libre else
-                                "Que trabaje sin preguntarte, sin salir de su carpeta")
+        self.b_libre.setToolTip("No pide permisos, y no puede cambiar nada fuera de su carpeta. Clic para que te pregunte." if c.libre else
+                                "Te pide permiso. Clic para que trabaje sin preguntarte, sin salir de su carpeta")
         self.b_libre.style().unpolish(self.b_libre)
         self.b_libre.style().polish(self.b_libre)
         self.b_parar.setEnabled(t.estado[c.id] == TRABAJANDO)
@@ -770,7 +773,9 @@ class Hilo(QGraphicsPathItem):
         a, b = self.v.caja(self.c.origen), self.v.caja(self.c.destino)
         self.inicio = QPointF(a.right(), a.top() + self.v.enchufe(self.c, "origen"))
         fin = QPointF(b.left(), b.top() + self.v.enchufe(self.c, "destino"))
-        self.setPath(curva(self.inicio, fin, max(a.bottom(), b.bottom()) + 45 + fin.y() - b.top() - 28))
+        contraria = self.v.tablon.entre(self.c.destino, self.c.origen)
+        aparte = 40 if contraria and contraria.id < self.c.id else 0  # si las dos van por debajo, que no se tapen
+        self.setPath(curva(self.inicio, fin, max(a.bottom(), b.bottom()) + 45 + aparte + fin.y() - b.top() - 28))
         self.punta = QPolygonF([fin, fin + QPointF(-22, -10), fin + QPointF(-22, 10)])
         self.vuelta = QPolygonF([self.inicio, self.inicio + QPointF(18, -8), self.inicio + QPointF(18, 8)])
         self.medio = self.path().pointAtPercent(0.5)
@@ -853,6 +858,13 @@ class Vista(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
         self.setFrameShape(QFrame.NoFrame)
+
+    def focusNextPrevChild(self, siguiente):
+        """El tabulador, en una terminal, es para la shell."""
+        caja = self.scene().focusItem()
+        if isinstance(caja, QGraphicsProxyWidget) and isinstance(caja.widget().focusWidget(), tarjeta.Terminal):
+            return False
+        return super().focusNextPrevChild(siguiente)
 
     def viewportEvent(self, ev):
         if isinstance(ev, QMouseEvent):
@@ -947,6 +959,16 @@ class DatosChat(QDialog):
     def otra_carpeta(self):
         return bool(self.chat) and Path(self.carpeta.text()).resolve() != Path(self.chat.carpeta).resolve()
 
+    def _que_podra(self):
+        """Lo que conlleva esa carpeta, si es nueva para el chat."""
+        c = self.carpeta.text()
+        if (self.chat and not (self.chat.libre and self.otra_carpeta())) or not (Path(c).is_absolute() and Path(c).is_dir()):
+            return ""
+        if limite.pega(c):
+            return f"Te pedirá permiso para cada cosa. {limite.pega(c)}"
+        return ("Trabajará sin pedirte permiso. Podrá cambiar y borrar todo lo que hay en esta carpeta, pero nada de fuera. "
+                "Se quita con el botón «Libre en su carpeta».")
+
     def _mirar(self):
         ocupado = self.ocupado()
         for w in (self.carpeta, self.elegir, self.modelo, self.esfuerzo):
@@ -954,8 +976,7 @@ class DatosChat(QDialog):
         antes = self.nota.text()
         self.nota.setText(
             "Está trabajando o tiene mensajes en cola: la carpeta, el modelo y el esfuerzo se podrán cambiar cuando termine."
-            if ocupado else "Con otra carpeta deja de estar libre: el límite sería otro. Puedes volver a dárselo después."
-            if self.chat and self.chat.libre and self.otra_carpeta() else "")
+            if ocupado else self._que_podra())
         self.nota.setVisible(bool(self.nota.text()))
         if self.nota.text() != antes:  # que la ventana crezca lo justo para que se lea entera
             self.nota.setMinimumHeight(self.nota.heightForWidth(self.minimumWidth() - 40) if self.nota.text() else 0)
@@ -999,6 +1020,7 @@ class Ventana(QMainWindow):
         self.tablon = Tablon(self.motor, self._cambiado, self._mensaje, self._enviado, self.puede_enviar)
         self.motor.mirar, self.motor.recordar = self.tablon.ver, self.tablon.recordatorio
         self.tarjetas, self.cajas, self.hilos = {}, {}, {}
+        self.kerminales, self.comandos, self.panel_ia = {}, None, None
         self.destellos = {}  # chat: (animación, marco)
         self.capa, self.hilo_suelto = 1, None
 
@@ -1026,14 +1048,24 @@ class Ventana(QMainWindow):
         caja.addWidget(linea)
         self.icono_aviso = icono_aviso()
         self.b_conexion = boton("", self.cambiar_conexion, "discreto", "Cómo se conecta KOLMENA a Claude: ver o cambiar")
-        self.barra = barra = BarraArriba([boton("+ Nuevo chat", self.pedir_chat, "principal"), self.b_conexion],
-                            self.uso, self.resumen,
-                            boton("■ PARAR TODO", self.parar_todo, "peligro", "Para los chats y apaga las conexiones, en todos los tablones"))
+        todo = QWidget()
+        juntos = QHBoxLayout(todo)
+        juntos.setContentsMargins(0, 0, 0, 0)
+        juntos.setSpacing(BarraArriba.HUECO)
+        juntos.addWidget(boton("▶ ENCENDER TODO", self.encender_todo, "principal", "Enciende las conexiones, en todos los tablones"))
+        juntos.addWidget(boton("■ PARAR TODO", self.parar_todo, "peligro", "Para los chats y apaga las conexiones, en todos los tablones"))
+        self.barra = barra = BarraArriba([boton("+ Nuevo chat", self.pedir_chat, "principal"),
+                             boton("+ KERMINAL", self.nuevo_kerminal, ayuda="Pone una terminal en el tablón, con tu lista de comandos"),
+                             self.b_conexion],
+                            self.uso, self.resumen, todo)
         caja.addWidget(barra)
         self.escenas = {}  # una por tablón; la vista enseña la del abierto
         self.vista = Vista(QGraphicsScene(self))
         self.vista_puesta = False
-        caja.addWidget(self.vista, 1)
+        self.reparto = QSplitter(Qt.Horizontal)  # a la derecha, el panel de IA de KERMINAL
+        self.reparto.setChildrenCollapsible(False)
+        self.reparto.addWidget(self.vista)
+        caja.addWidget(self.reparto, 1)
         self.setCentralWidget(centro)
 
         self.lector = lector or LectorUso(self)
@@ -1064,6 +1096,8 @@ class Ventana(QMainWindow):
                 self.motor.libre(c.id, True)
         for c in self.tablon.conexiones.values():
             self._poner_hilo(c)
+        for c in self.tablon.kerminales.values():
+            self._poner_kerminal(c)
         self._poner_pestanas()
         self._resumir()
         self.vista.setScene(self.escenas[self.tablon.abierta])
@@ -1250,8 +1284,11 @@ class Ventana(QMainWindow):
         h, chats = self.hoja(hoja_id), self.tablon.de_hoja(hoja_id)
         trabajan = sum(self.tablon.estado[c.id] in (TRABAJANDO, PARANDO) for c in chats)
         n = len(chats)
+        terminales = [c.id for c in self.tablon.kerminales.values() if c.hoja == hoja_id]
         que = "Está vacío." if not n else ("Se quitará 1 chat, con su conversación." if n == 1 else
                                           f"Se quitarán {n} chats, con sus conversaciones y conexiones.")
+        if terminales:
+            que = (que if n else "") + f"\nSe cerrarán sus terminales KERMINAL ({len(terminales)}), con lo que tengan en marcha."
         if trabajan:
             que += f"\n{trabajan} {'está trabajando y se parará' if trabajan == 1 else 'están trabajando y se pararán'}."
         texto = (f"¿Eliminar «{h.nombre}»?\n\n{que}" + ("\n\nLos archivos de sus carpetas no se tocan." if n else ""))
@@ -1263,6 +1300,9 @@ class Ventana(QMainWindow):
             self.tablon.parar(c.id)
         for c in chats:
             self.quitar_chat(c.id)
+        for i in terminales:
+            if i in self.kerminales:
+                self.quitar_kerminal(i)
         abierta = self.tablon.abierta
         self.tablon.quitar_hoja(hoja_id)
         for x in self.tablon.hojas:
@@ -1397,6 +1437,62 @@ class Ventana(QMainWindow):
         self.resumen.setToolTip("En todos los tablones: " + self.resumen.text())
         self._avisar_pestanas()
 
+    # ---------- KERMINAL ----------
+    def nuevo_kerminal(self):
+        p = self.vista.mapToScene(self.vista.viewport().rect().center())
+        c = Kerminal(hoja=self.tablon.abierta)
+        n = sum(x.hoja == c.hoja for x in self.tablon.kerminales.values()) % 6 * 40
+        c.x, c.y = p.x() - c.ancho / 2 + n, p.y() - c.alto / 2 + n
+        self._poner_kerminal(self.tablon.poner_kerminal(c))
+        self.al_frente(c.id)
+        self.cajas[c.id].setFocus()
+        self.kerminales[c.id].terminal.setFocus()
+        self.guardar_luego()
+
+    def _poner_kerminal(self, c):
+        if not self.comandos:
+            self.comandos = tarjeta.Comandos()
+        t = tarjeta.Tarjeta(c, self)
+        caja = self.escenas[c.hoja].addWidget(t)
+        caja.setPos(c.x, c.y)
+        self.kerminales[c.id], self.cajas[c.id] = t, caja
+
+    def cerrar_kerminal(self, kerminal_id):
+        t = self.kerminales[kerminal_id]
+        if not t.ocupada() or self.preguntar("Cerrar KERMINAL", "Hay algo en marcha en la terminal, y se parará. ¿Cerrarla?"):
+            self.quitar_kerminal(kerminal_id)
+
+    def quitar_kerminal(self, kerminal_id):
+        self.kerminales.pop(kerminal_id).cerrar()
+        del self.tablon.kerminales[kerminal_id]
+        caja = self.cajas.pop(kerminal_id)
+        quitar_pieza(caja)
+        caja.deleteLater()
+        self.guardar_luego()
+
+    def se_ve(self, kerminal_id):
+        caja = self.cajas.get(kerminal_id)
+        return bool(caja and self.isVisible() and not self.isMinimized() and caja.scene() is self.vista.scene()
+                    and caja.sceneBoundingRect().intersects(self.vista.mapToScene(self.vista.viewport().rect()).boundingRect()))
+
+    def alternar_ia(self):
+        """El panel de IA, a la derecha. Su navegador no se carga hasta que se pide."""
+        if not self.panel_ia:
+            import ia
+            self.panel_ia = ia.PanelIA()
+            self.panel_ia.cerrado.connect(self.panel_ia.hide)
+            self.reparto.addWidget(self.panel_ia)
+            self.reparto.setSizes([max(300, self.width() - 460), 460])
+            self.panel_ia.elegir("chatgpt")
+        else:
+            self.panel_ia.setVisible(self.panel_ia.isHidden())
+
+    def decir(self, titulo, texto):
+        mensaje(self, QMessageBox.Information, titulo, texto).open()
+
+    def preguntar(self, titulo, texto):
+        return mensaje(self, QMessageBox.Question, titulo, texto, QMessageBox.Yes | QMessageBox.No, QMessageBox.No).exec() == QMessageBox.Yes
+
     # ---------- Chats ----------
     def pedir_chat(self):
         d = DatosChat(self, str(Path(__file__).resolve().parent.parent), tabla=self._tabla_precios())
@@ -1407,7 +1503,8 @@ class Ventana(QMainWindow):
         p = self.vista.mapToScene(self.vista.viewport().rect().center())
         n = len(self.tablon.de_hoja(self.tablon.abierta))
         chat = Chat(nombre, carpeta, modelo, esfuerzo, hoja=self.tablon.abierta, x=p.x() - 190 + n % 6 * 40,
-                    y=p.y() - 220 + n % 6 * 40)
+                    y=p.y() - 220 + n % 6 * 40, libre=not limite.pega(carpeta))
+        self.motor.libre(chat.id, chat.libre)
         self.tablon.poner_chat(chat)
         self._poner_tarjeta(chat)
         self.al_frente(chat.id)
@@ -1424,11 +1521,9 @@ class Ventana(QMainWindow):
         if not d.exec():
             return
         c.nombre = d.nombre.text().strip()
-        if d.otra_carpeta():  # el límite y su advertencia eran para la de antes
-            c.sin_aviso = ""
-            if c.libre:
-                c.libre = False
-                self.motor.libre(chat_id, False)
+        if d.otra_carpeta() and c.libre and limite.pega(d.carpeta.text()):
+            c.libre = False
+            self.motor.libre(chat_id, False)
         c.carpeta, c.modelo, c.esfuerzo = d.carpeta.text(), d.modelo.currentData(), d.esfuerzo.currentData()
         self.tarjetas[chat_id].refrescar()
         self.mover_hilos()
@@ -1467,32 +1562,11 @@ class Ventana(QMainWindow):
         caja.setFlag(QGraphicsItem.ItemIsPanel, False)
         self.tarjetas[chat.id], self.cajas[chat.id] = t, caja
 
-    def _advertir_libre(self, nombre, carpeta):
-        """(si acepta, si no quiere volver a ver la advertencia en este chat)"""
-        texto = (f"«{nombre}» podrá crear, cambiar, borrar, ejecutar e instalar sin preguntarte, pero solo "
-                  f"dentro de:\n{carpeta}\n\nTambién podrá leer fuera, menos tus claves y datos privados, e ir a cualquier "
-                  "sitio de internet. Lo demás no lo hará: te dirá qué falta. Todo lo que hay dentro queda en sus manos, "
-                  "también si el encargo le llega de otro chat unido.\n\nEmpieza con su próximo mensaje y sigue así al reabrir, hasta "
-                  "que se lo quites con este botón.\n\n¿Dejarlo libre en su carpeta?")
-        d = mensaje(self, QMessageBox.Warning, "Libre en su carpeta", texto, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        casilla = QCheckBox("No volver a mostrar en este chat")
-        d.setCheckBox(casilla)
-        return d.exec() == QMessageBox.Yes, casilla.isChecked()
-
     def cambiar_libre(self, chat_id):
-        """Solo se llega aquí con el botón de la tarjeta. Quitarlo no pregunta; darlo, sí."""
         c = self.tablon.chats[chat_id]
-        if not c.libre:
-            if limite.pega(c.carpeta):
-                mensaje(self, QMessageBox.Information, "Libre en su carpeta", limite.pega(c.carpeta)).exec()
-                return
-            carpeta = str(Path(c.carpeta).resolve())
-            if c.sin_aviso != carpeta:  # si cambia la carpeta, el límite es otro: se vuelve a avisar
-                acepta, no_mostrar = self._advertir_libre(c.nombre, carpeta)
-                if not acepta:
-                    return
-                if no_mostrar:
-                    c.sin_aviso = carpeta
+        if not c.libre and limite.pega(c.carpeta):
+            mensaje(self, QMessageBox.Information, "Libre en su carpeta", limite.pega(c.carpeta)).exec()
+            return
         c.libre = not c.libre
         self.motor.libre(chat_id, c.libre)
         self.tarjetas[chat_id].refrescar()
@@ -1526,7 +1600,7 @@ class Ventana(QMainWindow):
         self.cajas[chat_id].setZValue(self.capa)
 
     def colocar(self, chat_id):
-        c = self.tablon.chats[chat_id]
+        c = self.tablon.chats.get(chat_id) or self.tablon.kerminales[chat_id]
         self.cajas[chat_id].setPos(c.x, c.y)
         self.mover_hilos()
 
@@ -1535,11 +1609,11 @@ class Ventana(QMainWindow):
         return QRectF(c.pos(), c.size())
 
     def ver_todo(self):
-        chats = self.tablon.de_hoja(self.tablon.abierta)
-        if not chats:
+        cosas = [c for c in (*self.tablon.chats.values(), *self.tablon.kerminales.values()) if c.hoja == self.tablon.abierta]
+        if not cosas:
             return
         r = QRectF()
-        for c in chats:
+        for c in cosas:
             r = r.united(self.caja(c.id))
         r.adjust(-60, -60, 60, 60)
         v = self.vista.viewport().rect()
@@ -1567,20 +1641,6 @@ class Ventana(QMainWindow):
             self.unir(origen, max(debajo, key=lambda i: self.cajas[i].zValue()))
 
     def unir(self, origen, destino):
-        contraria = self.tablon.entre(destino, origen)
-        if contraria and not self.tablon.entre(origen, destino):
-            a, b = self.tablon.chats[origen].nombre, self.tablon.chats[destino].nombre
-            texto = (f"Estos chats ya están unidos: «{b}» → «{a}».\n\n¿Darle la vuelta, para que sea «{a}» quien "
-                      f"le mande a «{b}»? Quedará apagada hasta que la enciendas"
-                      + (", con la misma instrucción." if contraria.instruccion else "."))
-            d = mensaje(self, QMessageBox.Question, "Dar la vuelta", texto, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if d.exec() == QMessageBox.Yes:
-                self.tablon.dar_la_vuelta(contraria.id)
-                quitar_pieza(self.hilos.pop(contraria.id))
-                self._poner_hilo(contraria)
-                self.mover_hilos()
-                self.guardar()
-            return None
         c = self.tablon.unir(origen, destino)
         if c:
             self._poner_hilo(c)
@@ -1630,6 +1690,11 @@ class Ventana(QMainWindow):
         self.mover_hilos()
         self.guardar()
 
+    def encender_todo(self):
+        self.tablon.encender_todo()
+        self.mover_hilos()
+        self.guardar()
+
     def parar_todo(self):
         self.tablon.parar_todo()
         self.mover_hilos()
@@ -1653,6 +1718,14 @@ class Ventana(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No).exec() != QMessageBox.Yes:
             ev.ignore()
             return
+        if any(t.ocupada() for t in self.kerminales.values()) and not self.preguntar(
+                "Cerrar", "Hay algo en marcha en una terminal KERMINAL, y se parará. ¿Cerrar?"):
+            ev.ignore()
+            return
+        for t in self.kerminales.values():
+            t.cerrar()
+        if self.panel_ia:
+            self.panel_ia.cerrar()
         self.dictado.cerrar()
         self.tablon.parar_chats()
         self._reloj.stop()
@@ -1671,6 +1744,7 @@ def icono():
 
 
 def main():
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)  # lo pide el navegador del panel de IA
     app = QApplication(sys.argv)
     app.setApplicationName("KOLMENA")
     app.setDesktopFileName("kolmena")  # con este nombre conoce KDE sus ventanas

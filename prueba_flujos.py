@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Conexion, Tablon
+from flujos import ERROR, PARADO, PARANDO, TRABAJANDO, Chat, Kerminal, Tablon
 
 
 class MotorFalso:
@@ -27,9 +27,6 @@ class Pruebas(unittest.TestCase):
 
     def unir(self, x, y, activa=True):
         c = self.t.unir(x, y)
-        if not c:  # dos opuestas: solo en tablones guardados de antes
-            c = Conexion(x, y)
-            self.t.conexiones[c.id] = c
         c.activa = activa
         return c
 
@@ -100,16 +97,23 @@ class Pruebas(unittest.TestCase):
         self.rodar(5)
         self.assertEqual([n for n, _t in self.m.enviados], ["B", "A", "B"])
 
-    def test_una_por_pareja_y_dar_la_vuelta(self):
+    def test_circulo_de_dos(self):
+        """Una en cada sentido, cada una con lo suyo; al mirar, el otro chat sale una sola vez."""
         c = self.unir(self.a, self.b)
         c.instruccion = "x"
+        d = self.t.unir(self.b, self.a)
+        self.assertEqual((d.origen, d.destino, d.activa, d.instruccion), (self.b, self.a, False, ""))
         self.assertIsNone(self.t.unir(self.b, self.a))
-        self.t.dar_la_vuelta(c.id)
-        self.assertEqual((c.origen, c.destino, c.activa, c.instruccion), (self.b, self.a, False, "x"))
-        c.activa = True
-        self.t.escribir(self.a, "hola")
-        self.responde(self.a, "r")
-        self.assertEqual(len(self.m.enviados), 1)
+        self.t.escribir(self.b, "hola")
+        self.assertFalse(self.t.encargar(self.b, "A", "apagada")[0])
+        d.activa = True
+        self.assertTrue(self.t.encargar(self.b, "A", "encendida")[0])
+        texto, conexiones = self.t.ver(self.a)
+        self.assertEqual((texto.count("## «B»"), len(conexiones)), (1, 1))
+        self.assertIn("puedes encargarle cosas y puede encargarte cosas", texto)
+        self.t.apagar(c.id)
+        self.assertTrue(d.activa)
+        self.assertNotIn("puedes encargarle", self.t.ver(self.a)[0])
 
     def test_varias_en_el_mismo_chat(self):
         """Uno recibe de dos, y contesta a otros dos: no se pierde nada ni se repite."""
@@ -170,6 +174,22 @@ class Pruebas(unittest.TestCase):
         self.assertEqual(len(self.m.enviados), 1)
         self.responde(self.a, "r")
         self.assertEqual(self.m.enviados[1], ("A", "2"))
+
+    def test_kerminal_se_guarda_y_los_chats_no_lo_ven(self):
+        h = self.t.nueva_hoja()
+        self.t.poner_kerminal(Kerminal(x=5, ancho=1200, hoja=h.id))
+        self.unir(self.a, self.b)
+        self.assertNotIn("KERMINAL", self.t.ver(self.a)[0])
+        with tempfile.TemporaryDirectory() as d:
+            self.t.guardar(Path(d) / "t.json")
+            otro = Tablon(MotorFalso())
+            otro.cargar(Path(d) / "t.json")
+        self.assertEqual([(c.x, c.ancho, c.hoja) for c in otro.kerminales.values()], [(5, 1200, h.id)])
+
+    def test_encender_todo_no_manda_nada(self):
+        self.t.unir(self.a, self.b), self.t.unir(self.b, self.a)
+        self.t.encender_todo()
+        self.assertEqual(([c.activa for c in self.t.conexiones.values()], self.m.enviados), ([True, True], []))
 
     def test_parar_todo(self):
         c = self.unir(self.a, self.b)
@@ -244,7 +264,7 @@ class Pruebas(unittest.TestCase):
         ruta = Path(d) / "tablon.json"
         c = self.unir(self.a, self.b)
         c.instruccion = "ñ"
-        self.t.chats[self.a].libre, self.t.chats[self.a].sin_aviso, self.t.chats[self.a].sesion = True, "/tmp", "s1"
+        self.t.chats[self.a].libre, self.t.chats[self.a].sesion = True, "s1"
         self.t.anotar(self.a, "tu", "hola")
         self.t.guardar(ruta)
         datos = json.loads(ruta.read_text())

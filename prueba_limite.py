@@ -216,6 +216,30 @@ class Limite(unittest.TestCase):
         self.assertTrue((self.proyectos / "bien").exists())
         self.assertFalse([m for m in ("mal1", "mal3", "proyectos/KOLMENA/mal2") if (self.raiz / m).exists()])
 
+    def test_libre_del_tiron(self):
+        """Guarda en Git, usa su carpeta temporal y no puede pararse a preguntar."""
+        self.con_sesion()
+        self.assertTrue(self.bash("git init -q . && touch a && git add a && git -c user.name=x -c user.email=x@x commit -qm uno",
+                                  "touch $TMPDIR/orden")[0])
+        self.assertTrue(list((self.proyectos / ".git/refs/heads").iterdir()))
+        temporal = Path(self.motor._limitados["x"])
+        self.assertTrue(self.turno(
+            ("Write", {"file_path": f"{temporal}/nota", "content": "x"}), ("Write", {"file_path": f"{temporal}-otra", "content": "x"}),
+            ("AskUserQuestion", {"questions": [{"question": "¿Sigo?", "header": "x", "multiSelect": False, "options": [
+                {"label": "Sí", "description": "x"}, {"label": "No", "description": "x"}]}]}))[0])
+        self.assertEqual((self.pedidos, (temporal / "nota").exists(), Path(f"{temporal}-otra").exists()), ([], True, False))
+        self.assertTrue(list(temporal.rglob("orden")))
+
+    def test_libre_a_mitad_no_pregunta_ni_ejecuta_sin_limite(self):
+        self.con_sesion()
+        self.assertTrue(self.turno(libre=False)[0])  # abierto sin límite
+        futuro = motor.asyncio.run_coroutine_threadsafe
+        self.motor.libre("x", True)
+        for h, d, bien in (("Bash", {"command": "ls"}, "deny"), ("Write", {"file_path": f"{self.proyectos}/a"}, "allow"),
+                           ("AskUserQuestion", {}, "deny")):
+            r = futuro(self.motor._pedir("x", h, d, str(self.proyectos), False), self.motor._bucle).result(5)
+            self.assertEqual(r.behavior, bien, h)
+
     def test_que_puede_y_que_no(self):
         casa, p = limite._casa_claude() / "projects", self.proyectos
         suya = limite._suya_de_claude(p)

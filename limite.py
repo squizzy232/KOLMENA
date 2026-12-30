@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import site
 import socket
 import sys
@@ -143,6 +144,8 @@ def excluidas():
 
 def pega(carpeta):
     """Por qué no se puede limitar un chat a esa carpeta, o "" si se puede."""
+    if not (shutil.which("bwrap") and shutil.which("socat")):
+        return "Faltan los programas bubblewrap y socat: sin ellos no se puede impedir que salga de su carpeta."
     real = Path(carpeta).resolve()
     if dentro(real, KOLMENA):
         return "Es la carpeta de KOLMENA: podría cambiar sus permisos."
@@ -171,8 +174,8 @@ def _suya_de_claude(carpeta):
     return (_casa_claude() / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(carpeta))).resolve()
 
 
-def fuera(herramienta, datos, carpeta):
-    """Por qué no puede hacerse, o "" si puede. Con sitios de internet tarda: los busca."""
+def fuera(herramienta, datos, carpeta, temporal=""):
+    """Por qué no puede hacerse, o "" si puede. Con sitios de internet tarda: los busca. temporal: la del chat."""
     carpeta = Path(carpeta).resolve()
     if herramienta == "Bash":
         if datos.get("dangerouslyDisableSandbox"):
@@ -190,6 +193,8 @@ def fuera(herramienta, datos, carpeta):
         suya = _suya_de_claude(carpeta)
         if herramienta in ESCRIBEN:
             if dentro(ruta, suya / "memory") and ruta.suffix == ".md":
+                return ""
+            if temporal and dentro(ruta, Path(temporal).resolve()):
                 return ""
             if not dentro(ruta, carpeta):
                 return "fuera de su carpeta"
@@ -254,7 +259,17 @@ def entorno(temporal):
             "PIP_REQUIRE_VIRTUALENV": "1", "DBUS_SESSION_BUS_ADDRESS": ""}
 
 
+A_MEDIAS = ("El usuario acaba de dejar libre este chat y sus órdenes aún no tienen el límite puesto, así que no se ha ejecutado. "
+            "Desde su próximo mensaje podrás: acaba aquí y dile que escriba «sigue».")
 INSTRUCCIONES = """Trabajas dentro de un límite puesto por el usuario: tu carpeta es {carpeta}. Dentro puedes
-trabajar sin preguntar, y también leer fuera e ir a internet; no escribas fuera. Instala todo dentro (python3 -m venv .venv
+trabajar sin preguntar, y también leer fuera e ir a internet; no escribas fuera, salvo lo temporal, que va en {temporal}
+(no en otro sitio de /tmp). Los programas con ventanas, pruébalos sin pantalla (en Qt, QT_QPA_PLATFORM=offscreen).
+
+El usuario te deja trabajando solo y no está delante: no le pidas permiso, ni le preguntes, ni pares a esperar su visto
+bueno, aunque otra instrucción diga de preguntarle. Ante una duda, elige lo más sensato y fácil de deshacer, sigue hasta
+acabar y cuéntale al final qué has decidido. Lo que él haya dicho que no se haga, o que solo se haga cuando él lo
+ordene, no lo hagas por tu cuenta: déjalo dicho y sigue con lo demás.
+
+Instala todo dentro (python3 -m venv .venv
 y su pip, npm sin -g); nada global, ni sudo, ni pacman. Lo que se sale del límite se rechaza solo, sin preguntar al usuario:
 busca otra forma o explícale qué falta."""

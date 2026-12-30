@@ -24,7 +24,7 @@ import conexion
 import limite
 
 API = "https://api.anthropic.com"
-MAX_PASOS = 40  # vueltas internas de Claude en una sola respuesta
+MAX_PASOS = 200  # vueltas internas de Claude en una sola respuesta
 SEGUNDOS_PARAR = 6
 MIRAR, ENCARGAR = "mcp__kolmena__ver_chats", "mcp__kolmena__encargar"
 UNIDOS = """El usuario puede unir este chat con otros en un tablón. Para saber qué hacen o qué han dicho esos otros chats
@@ -343,9 +343,7 @@ class Motor(QObject):
             """Antes de cada herramienta: una regla que ya permita algo no se salta el límite."""
             if entrada["tool_name"] in (MIRAR, ENCARGAR):  # las de KOLMENA: solo llegan a los que ha unido el usuario
                 return {}
-            if entrada["tool_name"] == "AskUserQuestion":  # no es un permiso: es una duda para el usuario
-                return {}
-            motivo = await asyncio.to_thread(limite.fuera, entrada["tool_name"], entrada["tool_input"], carpeta)
+            motivo = await asyncio.to_thread(limite.fuera, entrada["tool_name"], entrada["tool_input"], carpeta, temporal)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": f"{limite.SIN_SALIR} (Motivo: {motivo}.)"}} if motivo else {}
         # Sin los ajustes de la carpeta: el chat puede escribir en ella y traerían reglas u órdenes suyas
@@ -353,9 +351,9 @@ class Motor(QObject):
         ajustes = json.loads(o.settings)
         prohibido = {"deny": [*ajustes.get("permissions", {}).get("deny", []), *limite.prohibido()["deny"]]}
         o.settings = json.dumps({**ajustes, "sandbox": limite.ajustes(carpeta, temporal), "permissions": prohibido})
-        o.disallowed_tools = [*o.disallowed_tools, "EnterWorktree"]
+        o.disallowed_tools = [*o.disallowed_tools, "EnterWorktree", "AskUserQuestion"]  # que no se quede esperando
         o.env = {**o.env, **limite.entorno(temporal)}
-        o.system_prompt = {**o.system_prompt, "append": f"{UNIDOS}\n\n{limite.INSTRUCCIONES.format(carpeta=carpeta)}"}
+        o.system_prompt = {**o.system_prompt, "append": f"{UNIDOS}\n\n{limite.INSTRUCCIONES.format(carpeta=carpeta, temporal=temporal)}"}
         o.hooks = {**(o.hooks or {}), "PreToolUse": [HookMatcher(hooks=[vigilar], on_failure="block")]}
 
     @staticmethod
@@ -406,13 +404,14 @@ class Motor(QObject):
     async def _pedir(self, chat_id, herramienta, datos, carpeta, limitado):
         if chat_id in self._parando:
             return PermissionResultDeny(message="El usuario ha parado este chat.")
-        if chat_id in self._libres and herramienta != "AskUserQuestion":
-            motivo = await asyncio.to_thread(limite.fuera, herramienta, datos, carpeta)
-            # Si le han dado libertad a mitad de una respuesta, aún no tiene el sandbox: sus órdenes se preguntan
-            if not motivo and (limitado or not limite.ejecuta(herramienta, datos)):
-                return PermissionResultAllow(updated_input=datos)
-            if limitado:
+        if chat_id in self._libres:  # nunca se pregunta
+            motivo = await asyncio.to_thread(limite.fuera, herramienta, datos, carpeta, self._limitados.get(chat_id, ""))
+            if motivo:
                 return PermissionResultDeny(message=f"{limite.SIN_SALIR} (Motivo: {motivo}.)")
+            # Si le han dado libertad a mitad de una respuesta, aún no tiene el sandbox
+            if not limitado and limite.ejecuta(herramienta, datos):
+                return PermissionResultDeny(message=limite.A_MEDIAS)
+            return PermissionResultAllow(updated_input=datos)
         numero, futuro = next(self._numeros), self._bucle.create_future()
         self._permisos[numero] = (chat_id, futuro)
         self.permiso.emit(chat_id, numero, herramienta, datos)
