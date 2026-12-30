@@ -102,6 +102,7 @@ class Terminal(QAbstractScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.verticalScrollBar().setContextMenuPolicy(Qt.NoContextMenu)  # sobre la barra, el mismo menú
         self.setAttribute(Qt.WA_InputMethodEnabled)  # acentos y demás teclas muertas
         self.viewport().setCursor(Qt.IBeamCursor)
         self.fuentes = {}
@@ -392,13 +393,13 @@ class Terminal(QAbstractScrollArea):
         self._poner_al_dia()
 
     def contextMenuEvent(self, ev):
-        self.menu = QMenu(self.nativeParentWidget() or self)
+        self.menu = QMenu(self.window().v)
         self.menu.addAction("Copiar   (Ctrl+Mayús+C)", self.copiar).setEnabled(bool(self.marcado()))
         self.menu.addAction("Pegar   (Ctrl+Mayús+V)", self.pegar)
         self.menu.addSeparator()
         self.menu.addAction("Limpiar", self.limpiar)
         self.al_menu(self.menu)
-        self.menu.popup(ev.globalPos())
+        self.window().v.abrir_menu(self.menu)
         ev.accept()
 
     # ---------- Teclado ----------
@@ -704,7 +705,7 @@ class Tarjeta(QFrame):
         self.menu = QMenu(self.v)
         self._opcion_animaciones(self.menu)
         self.menu.addAction("Cerrar este KERMINAL", lambda: self.v.cerrar_kerminal(self.datos.id))
-        self.menu.popup(ev.globalPos())
+        self.window().v.abrir_menu(self.menu)
         ev.accept()
 
     # ---------- Mover, estirar y repartir: tirando del fondo ----------
@@ -815,7 +816,7 @@ class Tarjeta(QFrame):
         self.menu.addAction("↓  Bajar", lambda: self.comandos.mover(c, 1)).setEnabled(i < len(lista) - 1)
         self.menu.addSeparator()
         self.menu.addAction("🗑  Borrar", lambda: self.borrar(c))
-        self.menu.popup(self.v.vista.mapToGlobal(self.v.vista.raton.toPoint()))
+        self.v.abrir_menu(self.menu)
 
     def borrar(self, c):
         if self.v.preguntar("Borrar", f"¿Borrar «{c['nombre']}» de la lista?") and c in self.comandos.lista:

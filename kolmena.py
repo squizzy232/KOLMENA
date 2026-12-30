@@ -356,10 +356,14 @@ class ConEditar:
     """El menú de siempre del texto (copiar, pegar…) y, al final, editar el chat."""
 
     def contextMenuEvent(self, ev):
-        self.menu = self.createStandardContextMenu()
+        self.menu = QMenu(self.window().v)  # el de Qt saldría dentro de la tarjeta, con su zoom
+        normal = self.createStandardContextMenu()
+        normal.setParent(self.menu)
+        self.menu.addActions(normal.actions())
         self.menu.addSeparator()
         self.menu.addAction("Editar chat…", self.editar.emit)
-        self.menu.popup(ev.globalPos())
+        self.window().v.abrir_menu(self.menu)
+        ev.accept()
 
 
 class Charla(ConEditar, QTextBrowser):
@@ -674,7 +678,7 @@ class Tarjeta(QFrame):
         self.menu = QMenu(self.v)
         self.menu.addAction("Editar…", lambda: self.v.editar_chat(self.chat.id))
         self.menu.addAction("Eliminar…", lambda: self.v.borrar_chat(self.chat.id))
-        self.menu.popup(ev.globalPos())
+        self.v.abrir_menu(self.menu)
         ev.accept()
 
     # ---------- Permisos: de uno en uno ----------
@@ -1486,6 +1490,13 @@ class Ventana(QMainWindow):
             self.panel_ia.elegir("chatgpt")
         else:
             self.panel_ia.setVisible(self.panel_ia.isHidden())
+
+    def abrir_menu(self, menu):
+        """Junto al ratón. Con zoom, la posición que da Qt dentro de una tarjeta no vale."""
+        agarra = self.vista.scene().mouseGrabberItem()
+        if agarra:
+            agarra.ungrabMouse()  # el menú se queda con el soltar del ratón, y se perdería el clic siguiente
+        menu.popup(self.vista.viewport().mapToGlobal(self.vista.raton.toPoint()))
 
     def decir(self, titulo, texto):
         mensaje(self, QMessageBox.Information, titulo, texto).open()
