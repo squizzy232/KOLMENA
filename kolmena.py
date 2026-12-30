@@ -1056,6 +1056,7 @@ class Ventana(QMainWindow):
         juntos = QHBoxLayout(todo)
         juntos.setContentsMargins(0, 0, 0, 0)
         juntos.setSpacing(BarraArriba.HUECO)
+        juntos.addWidget(boton("LIMPIAR", self.limpiar, ayuda="Quita todos los chats y terminales del tablón abierto"))
         juntos.addWidget(boton("▶ ENCENDER TODO", self.encender_todo, "principal", "Enciende las conexiones, en todos los tablones"))
         juntos.addWidget(boton("■ PARAR TODO", self.parar_todo, "peligro", "Para los chats y apaga las conexiones, en todos los tablones"))
         self.barra = barra = BarraArriba([boton("+ Nuevo chat", self.pedir_chat, "principal"),
@@ -1299,14 +1300,7 @@ class Ventana(QMainWindow):
         d = mensaje(self, QMessageBox.Warning, "Eliminar tablón", texto, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if d.exec() != QMessageBox.Yes:
             return
-        chats = self.tablon.de_hoja(hoja_id)
-        for c in chats:  # antes todos parados: que ninguno le pase nada a otro mientras se quitan
-            self.tablon.parar(c.id)
-        for c in chats:
-            self.quitar_chat(c.id)
-        for i in terminales:
-            if i in self.kerminales:
-                self.quitar_kerminal(i)
+        self._vaciar(hoja_id)
         abierta = self.tablon.abierta
         self.tablon.quitar_hoja(hoja_id)
         for x in self.tablon.hojas:
@@ -1318,6 +1312,34 @@ class Ventana(QMainWindow):
         self.escenas.pop(hoja_id).deleteLater()
         self._poner_pestanas()
         self.guardar()
+
+    def _vaciar(self, hoja_id):
+        chats = self.tablon.de_hoja(hoja_id)
+        for c in chats:  # antes todos parados: que ninguno le pase nada a otro mientras se quitan
+            self.tablon.parar(c.id)
+        for c in chats:
+            self.quitar_chat(c.id)
+        for i in [c.id for c in self.tablon.kerminales.values() if c.hoja == hoja_id]:
+            self.quitar_kerminal(i)
+
+    def limpiar(self):
+        """Quita todo lo del tablón abierto. Las conversaciones siguen guardadas en Claude Code."""
+        h = self.hoja(self.tablon.abierta)
+        chats = self.tablon.de_hoja(h.id)
+        terminales = [self.kerminales[c.id] for c in self.tablon.kerminales.values() if c.hoja == h.id]
+        if not chats and not terminales:
+            self.decir("Limpiar", f"«{h.nombre}» ya está vacío.")
+            return
+        texto = (f"¿Seguro que quieres quitar todo lo de «{h.nombre}»?\n\nChats: {len(chats)}, con sus conexiones\n"
+                 f"Terminales KERMINAL: {len(terminales)}")
+        trabajan = sum(self.tablon.estado[c.id] in (TRABAJANDO, PARANDO) for c in chats) + sum(t.ocupada() for t in terminales)
+        if trabajan:
+            texto += f"\n\nHay {trabajan} con algo en marcha, y se parará."
+        texto += ("\n\nNo se borran las conversaciones con Claude (las recuperas con ↺ en un chat de la misma carpeta), "
+                  "ni tus archivos, ni tu lista de comandos.")
+        if self.preguntar("Limpiar", texto):
+            self._vaciar(h.id)
+            self.guardar()
 
     # ---------- Lo que llega del motor y de las reglas ----------
     def _sesion(self, chat_id, sesion):

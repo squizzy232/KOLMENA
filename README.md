@@ -79,6 +79,7 @@ Tus tablones y conversaciones se guardan en `datos/`, junto al programa: no comp
 - **Permisos:** si prefieres decidir tú, quítale «Libre en su carpeta» a un chat. Cuando necesite permiso, su tarjeta se pondrá amarilla.
 - **Gasto:** con tu sesión, ves cuánto llevas usado de tu plan. Con clave API, el gasto aproximado, los precios de cada modelo y un tope diario.
 - <img src="KERMINAL-KOLMENA/logo.png" alt="Logo de KERMINAL" width="28" align="center"> **KERMINAL:** viene incluido. **+ KERMINAL** pone una [terminal](https://github.com/squizzy232/KERMINAL) en el tablón.
+- **LIMPIAR:** quita todo lo del tablón abierto, menos las conversaciones con Claude.
 - **ENCENDER TODO:** enciende de golpe las conexiones de todos los tablones.
 - **PARAR TODO:** para los chats y apaga las conexiones de todos los tablones.
 
