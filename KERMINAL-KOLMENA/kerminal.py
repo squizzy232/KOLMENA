@@ -264,11 +264,14 @@ class Filtro:
 class Pantalla(pyte.Screen):
 
     ALTERNATIVA = {47, 1047, 1049}
+    RATON = {n << 5 for n in (1000, 1002, 1003)}  # el programa quiere enterarse del ratón (pyte los guarda así)
+    RATON_SGR = 1006 << 5
 
     def __init__(self, columnas, filas, contestar):
         self.contestar = contestar
         self.subidas = []
         self.borrar_historial = False
+        self._letras = {}  # estilo -> {letra: su celda}, para no hacerlas cada vez
         super().__init__(columnas, filas)
 
     def reset(self):
@@ -284,6 +287,46 @@ class Pantalla(pyte.Screen):
         if self.cursor.y == abajo and arriba == 0 and self.principal is None:
             self.subidas.append(self.buffer[0])
         super().index()
+
+    def draw(self, data):
+        """Lo de siempre, letra corriente que cabe en la línea, de golpe; lo demás, como lo hace pyte."""
+        c = self.cursor
+        fin = c.x + len(data)
+        if (fin > self.columns or not data.isascii() or not data.isprintable() or self.charset
+                or self.g0_charset is not pyte.charsets.LAT1_MAP or pyte.modes.IRM in self.mode):
+            super().draw(data)
+            return
+        letras = self._letras.get(c.attrs)
+        if letras is None:
+            if len(self._letras) >= 512:
+                self._letras.clear()
+            letras = self._letras[c.attrs] = {}
+        linea = self.buffer[c.y]
+        for x, letra in enumerate(data, c.x):
+            celda = letras.get(letra)
+            if celda is None:
+                celda = letras[letra] = c.attrs._replace(data=letra)
+            linea[x] = celda
+        c.x = fin
+        self.dirty.add(c.y)
+
+    def rueda(self, abajo, x, y, pasos=3):
+        """Lo que hay que mandarle al programa cuando se gira la rueda en esa celda, o None si lo que
+        toca es mover el historial. A pantalla completa (less, vim…) no hay historial que mover."""
+        if self.RATON & self.mode:
+            boton = 65 if abajo else 64
+            x, y = max(0, min(x, self.columns - 1)) + 1, max(0, min(y, self.lines - 1)) + 1
+            if self.RATON_SGR in self.mode:
+                return f"\x1b[<{boton};{x};{y}M"
+            return "\x1b[M" + "".join(chr(32 + min(n, 94)) for n in (boton, x, y))
+        if self.principal is not None:
+            return (("\x1bO" if (1 << 5) in self.mode else "\x1b[") + "AB"[bool(abajo)]) * pasos
+        return None
+
+    def delete_lines(self, count=None):
+        for y in range(self.lines):  # si falta alguna, pyte deja lo que había en vez de una vacía
+            self.buffer[y]
+        super().delete_lines(count)
 
     def erase_in_display(self, how=0, *args, **kwargs):
         if how == 3:
@@ -532,7 +575,7 @@ typeset -ga precmd_functions
 precmd_functions=(__kerminal_fin $precmd_functions)
 [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && . ${ZDOTDIR:-$HOME}/.zshenv
 """
-    FISH = r"""function fish_greeting; end
+    FISH = r"""function fish_greeting; functions -q saludo; and saludo; end
 function __kerminal_fin --on-event fish_postexec
     set -l fin $status $pipestatus
     builtin printf '\e]%s;%s;%s;0;\a' $fin[1] "$fin[2..]"
@@ -641,12 +684,14 @@ builtin printf '\e]%s;0;;%s;\a' $puede
 class Sesion:
 
     REPOSO = 0.3  # segundos sin más avisos para dar por acabado un comando de varias líneas
+    PASO_CHATS = 40  # (ver abrir_conversaciones)
 
     def __init__(self, filas, columnas, al_atascar=lambda atascada: None):
         """al_atascar(sí o no): si queda algo por enviar, hay que llamar a vaciar() en cuanto la
         terminal admita más."""
         self.pantalla = Pantalla(columnas, filas, self.escribir)
         self.flujo = pyte.Stream(self.pantalla)
+        self.leido = 0  # bytes de la última lectura
         self.filtro = Filtro(self.escribir, self._acabado)
         self.al_atascar, self.atascada = al_atascar, False
         self.cola = collections.deque()  # [bytes, cuántos se han enviado, si es un pegado entre corchetes]
@@ -663,6 +708,7 @@ class Sesion:
         self.pid_root = None
         self._mirado = None
         self._proxima_busqueda = 0
+        self._claude = None, False, 0  # (ver en_claude): grupo, si es Claude y cuándo volver a mirar
         self.entrando_hasta = 0
 
     def arrancar(self):
@@ -703,6 +749,7 @@ class Sesion:
             datos = b""
         if not datos:
             return False
+        self.leido = len(datos)
         texto = self.filtro(self.decodificar.decode(datos))
         try:
             self.flujo.feed(texto)
@@ -752,6 +799,64 @@ class Sesion:
         else:
             self.escribir(comando.replace("\n", "\r"))
         self.escribir("\r")
+
+    def en_claude(self):
+        """Si lo que hay delante es Claude Code, aunque lo haya lanzado un guion."""
+        try:
+            grupo = os.tcgetpgrp(self.maestro)
+        except (OSError, TypeError):
+            return False
+        if self.proceso is None or grupo == self.proceso.pid:
+            self._claude = None, False, 0
+            return False
+        ahora = time.monotonic()
+        if grupo != self._claude[0] or ahora >= self._claude[2]:  # mirar todos los procesos cuesta algo
+            hay = _nombre(grupo) == "claude"
+            for pid in () if hay else filter(str.isdigit, os.listdir("/proc")):
+                if _nombre(pid) == "claude":
+                    try:
+                        hay = hay or os.getpgid(int(pid)) == grupo
+                    except OSError:
+                        pass
+            self._claude = grupo, hay, ahora + 2
+        return self._claude[1]
+
+    def caja_claude(self):
+        """Lo que hay escrito en el recuadro de Claude Code, o None si no está a la vista (porque
+        pregunta algo, enseña una lista...)."""
+        p = self.pantalla
+        filas = ["".join(p.buffer[y][x].data for x in range(p.columns)).rstrip() for y in range(p.lines)]
+        rayas = [y for y, fila in enumerate(filas) if fila.startswith("─" * 10)]
+        for arriba, abajo in reversed(list(zip(rayas, rayas[1:]))):
+            if abajo > arriba + 1 and filas[arriba + 1].startswith("❯"):
+                dentro = [filas[arriba + 1][1:], *filas[arriba + 2:abajo]]
+                return " ".join(fila.strip() for fila in dentro).strip()
+        return None
+
+    def abrir_conversaciones(self):
+        """Abre /resume en Claude Code sin perder lo que haya a medias en su recuadro: Ctrl+S lo aparta
+        y él mismo lo devuelve luego. Es un generador, y hay que seguirlo cada PASO_CHATS milisegundos.
+        Solo pulsa Intro si en el recuadro pone justo /resume: si no, podría contestar a otra cosa."""
+        for _ in range(2):
+            if self.caja_claude() is None:
+                return
+            self.escribir("\x13")
+            for _ in range(6):
+                yield
+            if self.caja_claude() is None:
+                return
+            self.escribir("/resume")
+            for _ in range(25):
+                yield
+                if self.caja_claude() == "/resume":
+                    self.escribir("\r")
+                    return
+            if self.caja_claude() is None:
+                return
+            # Con el recuadro vacío, Ctrl+S devuelve lo que se apartó antes: se quita /resume y otra vez
+            self.escribir("\x7f" * len("/resume"))
+            for _ in range(6):
+                yield
 
     def parar(self):
         """Ctrl+C, por delante de lo que falte por enviar, que se descarta."""

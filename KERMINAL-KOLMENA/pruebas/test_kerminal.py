@@ -106,6 +106,54 @@ class PruebaPantalla(unittest.TestCase):
         self.assertEqual(len(self.pantalla.subidas), 1)
 
 
+class PruebaDibujo(unittest.TestCase):
+    """El camino rápido de draw deja la pantalla igual que pyte."""
+
+    TEXTOS = ("hola", "x" * 25, "\x1b[1;31mrojo\x1b[0m normal", "ñandú 日本 fin", "\x1b[4hdentro\x1b[4l",
+              "\x1b(0lqqk\x1b(B", "\x1b[1;8Habc", "\x1b[?7l" + "y" * 15 + "\x1b[?7h", "e\u0301 a")
+
+    def test_igual_que_pyte(self):
+        nuestra, suya = k.Pantalla(10, 4, lambda _: None), k.pyte.Screen(10, 4)
+        for texto in self.TEXTOS:
+            for pantalla in (nuestra, suya):
+                k.pyte.Stream(pantalla).feed(texto)
+            with self.subTest(texto):
+                self.assertEqual([[nuestra.buffer[y][x] for x in range(10)] for y in range(4)],
+                                 [[suya.buffer[y][x] for x in range(10)] for y in range(4)])
+                self.assertEqual((nuestra.cursor.x, nuestra.cursor.y), (suya.cursor.x, suya.cursor.y))
+                self.assertEqual(nuestra.dirty, suya.dirty)
+
+    def test_borrar_lineas_sin_nada_debajo(self):
+        pantalla = k.Pantalla(10, 4, lambda _: None)
+        k.pyte.Stream(pantalla).feed("hola\x1b[M")
+        self.assertEqual(pantalla.display[0].strip(), "")
+
+
+class PruebaRueda(unittest.TestCase):
+    def setUp(self):
+        self.pantalla = k.Pantalla(10, 3, lambda _t: None)
+        self.flujo = k.pyte.Stream(self.pantalla)
+
+    def test_normal_mueve_el_historial(self):
+        self.assertIsNone(self.pantalla.rueda(False, 0, 0))
+
+    def test_pantalla_completa_manda_flechas(self):
+        self.flujo.feed("\x1b[?1049h")
+        self.assertEqual(self.pantalla.rueda(False, 0, 0), "\x1b[A" * 3)
+        self.flujo.feed("\x1b[?1h")
+        self.assertEqual(self.pantalla.rueda(True, 0, 0), "\x1bOB" * 3)
+        self.flujo.feed("\x1b[?1049l")
+        self.assertIsNone(self.pantalla.rueda(True, 0, 0))
+
+    def test_programa_con_raton(self):
+        self.flujo.feed("\x1b[?1000h")
+        self.assertEqual(self.pantalla.rueda(False, 1, 1), "\x1b[M`\"\"")
+        self.flujo.feed("\x1b[?1006h")
+        self.assertEqual(self.pantalla.rueda(True, 99, 1), "\x1b[<65;10;2M")
+        self.flujo.feed("\x1b[?1000l")
+        self.assertIsNone(self.pantalla.rueda(True, 0, 0))
+
+
 class ConSesion(ConCarpeta):
     shell = "bash"
 
@@ -495,6 +543,52 @@ class PruebaResultado(ConSesion):
     def test_dentro_de_otra_shell_no_se_sabe(self):
         self.abrir()
         self.assertIsNone(self.resultado("bash --norc", 1.5))
+
+
+class PruebaChats(unittest.TestCase):
+    """El botón que abre las conversaciones anteriores de Claude Code, con un Claude de mentira."""
+
+    def setUp(self):
+        self.s = k.Sesion(12, 40)
+        self.caja, self.apartado, self.enviado = "", "", []
+        self.s.escribir = self._llega
+        self._pintar()
+
+    def _pintar(self):
+        raya = "─" * 40
+        self.s.flujo.feed(f"\x1b[2J\x1b[Hhola\r\n{raya}\r\n❯\xa0{self.caja}\r\n{raya}\r\n  modo")
+
+    def _llega(self, texto):
+        if texto == "\x13":
+            self.caja, self.apartado = ("", self.caja) if self.caja else (self.apartado, "")
+        elif texto == "\r":
+            self.enviado.append(self.caja)
+        elif texto.startswith("\x7f"):
+            self.caja = self.caja[:-len(texto)]
+        else:
+            self.caja += texto
+        self._pintar()
+
+    def test_aparta_lo_escrito(self):
+        self.caja = "un borrador"
+        self._pintar()
+        list(self.s.abrir_conversaciones())
+        self.assertEqual((self.enviado, self.apartado), (["/resume"], "un borrador"))
+
+    def test_vacio(self):
+        list(self.s.abrir_conversaciones())
+        self.assertEqual(self.enviado, ["/resume"])
+
+    def test_vacio_con_algo_apartado_de_antes(self):
+        self.apartado = "de antes"
+        list(self.s.abrir_conversaciones())
+        self.assertEqual((self.enviado, self.apartado), (["/resume"], "de antes"))
+
+    def test_si_pregunta_algo_no_toca_nada(self):
+        self.s.escribir = self.enviado.append
+        self.s.flujo.feed("\x1b[2J\x1b[H" + "─" * 40 + "\r\n ¿Permitir?\r\n ❯ 1. Sí\r\n   2. No")
+        list(self.s.abrir_conversaciones())
+        self.assertEqual(self.enviado, [])
 
 
 if __name__ == "__main__":

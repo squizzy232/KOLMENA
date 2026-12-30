@@ -122,6 +122,10 @@ class Terminal(QAbstractScrollArea):
         self.desde = self.hasta = None  # lo marcado: (línea, columna)
         self.al_menu = lambda _menu: None
         self._estilos = {}
+        self._lineas = {}  # las de la pantalla ya hechas trozos, hasta que cambien
+        self._cursor_ant = self._firma = None
+        self._tecleado = float("-inf")
+        self._giro = 0
         self._avisos = []
         self._pintar_luego = QTimer(self, singleShot=True, interval=12)
         self._pintar_luego.timeout.connect(self._poner_al_dia)
@@ -157,7 +161,10 @@ class Terminal(QAbstractScrollArea):
         if not self.sesion.leer():
             self._terminada()
         elif not self._pintar_luego.isActive():
-            self._pintar_luego.start()
+            if self.sesion.leido <= 512 and time.monotonic() - self._tecleado < 0.1:
+                self._poner_al_dia()  # lo que se acaba de teclear, sin esperar
+            else:
+                self._pintar_luego.start()
 
     def _terminada(self):
         vieja = self.sesion
@@ -205,17 +212,24 @@ class Terminal(QAbstractScrollArea):
     def _poner_al_dia(self):
         barra = self.verticalScrollBar()
         abajo = barra.value() >= barra.maximum()
-        filas = 0
+        filas, todo, cambian = 0, False, set()
         if self.sesion:
             p = self.sesion.pantalla
             filas = p.lines
             if p.borrar_historial:
                 p.borrar_historial = False
+                todo = True
                 self.historial.clear()
                 self.desde = None
             self.historial += [self._trozos(linea) for linea in p.subidas]
+            todo = todo or bool(p.subidas)
             p.subidas.clear()
+            cambian.update(p.dirty)
             p.dirty.clear()
+            cursor = p.cursor.y, p.cursor.x, p.cursor.hidden
+            if cursor != self._cursor_ant:
+                cambian.update(x[0] for x in (cursor, self._cursor_ant) if x)
+                self._cursor_ant = cursor
         sobran = len(self.historial) - k.MAX_HISTORIAL
         if sobran > 0:
             del self.historial[:sobran]
@@ -227,7 +241,16 @@ class Terminal(QAbstractScrollArea):
         barra.setRange(0, len(self.historial))
         if abajo:
             barra.setValue(barra.maximum())
-        self.viewport().update()
+        firma = self.sesion, filas, len(self.historial), barra.value()
+        if todo or firma != self._firma:
+            self._firma = firma
+            self._lineas.clear()
+            self.viewport().update()
+            return
+        for y in cambian:  # solo las que han cambiado
+            self._lineas.pop(y, None)
+            fila = len(self.historial) + y - barra.value()
+            self.viewport().update(0, self.MARGEN_Y + fila * self.alto, self.viewport().width(), self.alto)
 
     @staticmethod
     def _trozos(linea):
@@ -253,7 +276,11 @@ class Terminal(QAbstractScrollArea):
         if n < len(self.historial):
             return self.historial[n]
         y = n - len(self.historial)
-        return self._trozos(self.sesion.pantalla.buffer[y]) if self.sesion and y < self.sesion.pantalla.lines else ()
+        if not self.sesion or y >= self.sesion.pantalla.lines:
+            return ()
+        if y not in self._lineas:
+            self._lineas[y] = self._trozos(self.sesion.pantalla.buffer[y])
+        return self._lineas[y]
 
     def _estilo(self, clave):
         """(fuente, letra, fondo o None, subrayado, tachado)"""
@@ -273,7 +300,8 @@ class Terminal(QAbstractScrollArea):
         p.fillRect(ev.rect(), QColor(k.FONDO_TERMINAL))
         primera, ancho, alto = self.verticalScrollBar().value(), self.ancho, self.alto
         marcado = sorted((self.desde, self.hasta)) if self.desde and self.desde != self.hasta else None
-        for i in range(max(0, (ev.rect().top() - self.MARGEN_Y) // alto), (ev.rect().bottom() - self.MARGEN_Y) // alto + 1):
+        # Una más por cada lado: hay letras que se salen un poco de su línea
+        for i in range(max(0, (ev.rect().top() - self.MARGEN_Y) // alto - 1), (ev.rect().bottom() - self.MARGEN_Y) // alto + 2):
             n, y = primera + i, self.MARGEN_Y + i * alto
             trozos = self._linea(n)
             for x, texto, clave in trozos:
@@ -402,6 +430,20 @@ class Terminal(QAbstractScrollArea):
         self.window().v.abrir_menu(self.menu)
         ev.accept()
 
+    def wheelEvent(self, ev):
+        """Mueve el historial, o se la pasa al programa si la quiere. Con Mayús, siempre el historial."""
+        pantalla = self.sesion.pantalla if self.sesion else None
+        giro = ev.angleDelta().y()
+        if not giro or not pantalla or ev.modifiers() & Qt.ShiftModifier or pantalla.rueda(giro < 0, 0, 0) is None:
+            return super().wheelEvent(ev)
+        ev.accept()
+        self._giro += giro  # los paneles táctiles lo mandan a trocitos
+        vueltas = int(self._giro / 120)
+        self._giro -= vueltas * 120
+        x, y = int((ev.position().x() - self.MARGEN_X) / self.ancho), int((ev.position().y() - self.MARGEN_Y) / self.alto)
+        for _ in range(abs(vueltas)):
+            self.sesion.escribir(pantalla.rueda(vueltas < 0, x, y))
+
     # ---------- Teclado ----------
     def focusNextPrevChild(self, _siguiente):
         return False  # el tabulador es para la shell
@@ -425,6 +467,7 @@ class Terminal(QAbstractScrollArea):
 
     def inputMethodEvent(self, ev):
         if self.sesion and ev.commitString():
+            self._tecleado = time.monotonic()
             self.sesion.escribir(ev.commitString())
             self._al_final()
         ev.accept()
@@ -448,6 +491,9 @@ class Terminal(QAbstractScrollArea):
             return self.pegar()
         if ctrl and Qt.Key_A <= tecla <= Qt.Key_Z:
             texto = chr(tecla - 64)  # según el sistema, Qt da la letra o ya el código
+        if mayus and not ctrl and not alt and tecla in (Qt.Key_PageUp, Qt.Key_PageDown):
+            barra = self.verticalScrollBar()
+            return barra.setValue(barra.value() + (1 if tecla == Qt.Key_PageDown else -1) * barra.pageStep())
         mod = 1 + mayus + 2 * alt + 4 * ctrl
         if tecla in FLECHAS:
             aplicacion = (1 << 5) in self.sesion.pantalla.mode
@@ -469,6 +515,7 @@ class Terminal(QAbstractScrollArea):
             datos = ("\x1b" if alt else "") + texto
         else:
             return
+        self._tecleado = time.monotonic()
         self.sesion.escribir(datos)
         self._al_final()
 
@@ -599,11 +646,14 @@ class Tarjeta(QFrame):
         self.b_root = boton("Entrar como superusuario", self.superusuario, "principal")
         dentro.addWidget(self.b_root)
         self.b_limpiar = boton("Limpiar", self.terminal.limpiar)
+        self.b_chats = boton("💬", self.abrir_chats, ayuda="Conversaciones anteriores de Claude Code")
+        self.b_chats.hide()  # solo con Claude Code en marcha
+        self._abriendo_chats = False
         self.b_nuevo = boton("+ Nuevo", lambda: self.dialogo(None), "principal", "Guardar un comando en la lista")
         self.b_ia = boton("IA", v.alternar_ia, ayuda="ChatGPT, Claude o Gemini, a la derecha")
         self.b_cerrar = boton("✕", lambda: v.cerrar_kerminal(datos.id), ayuda="Cerrar este KERMINAL")
         self.estado = Corto("", "font-size: 13px;")
-        for w in (self.terminal, self.caja_lista, self.caja_root, self.b_limpiar, self.b_nuevo, self.b_ia, self.b_cerrar, self.estado):
+        for w in (self.terminal, self.caja_lista, self.caja_root, self.b_limpiar, self.b_chats, self.b_nuevo, self.b_ia, self.b_cerrar, self.estado):
             w.setParent(self)
         self.comandos.cambiada.connect(self.pintar_lista)
         self.pintar_lista()
@@ -643,6 +693,8 @@ class Tarjeta(QFrame):
             return x
         botones(derecha, self.b_cerrar, self.b_ia, self.b_nuevo)
         libre = botones(x_lista - m, self.b_limpiar)
+        t = self.b_chats.sizeHint()
+        self.b_chats.setGeometry(m, abajo + (self.ABAJO - t.height()) // 2, t.width(), t.height())
         x_estado = m + k.TITULOS["TERMINAL"][1] + 12
         self.estado.setGeometry(x_estado, medio - 12, max(0, libre - x_estado), 24)
         self.hueco = QRect(x_lista - m, y, m, abajo - y)
@@ -894,8 +946,23 @@ class Tarjeta(QFrame):
             s.vigilar()
         return bool(s and s.ocupada)
 
+    def abrir_chats(self):
+        """Las conversaciones anteriores de Claude Code (ver Sesion.abrir_conversaciones)."""
+        s = self.terminal.sesion
+        self.terminal.setFocus()
+        if not s or self._abriendo_chats:
+            return
+        pasos = s.abrir_conversaciones()
+
+        def seguir():
+            self._abriendo_chats = s is self.terminal.sesion and next(pasos, self) is None
+            if self._abriendo_chats:
+                QTimer.singleShot(s.PASO_CHATS, self, seguir)
+        seguir()
+
     def vigilar(self):
         s = self.terminal.sesion
+        self.b_chats.setVisible(bool(s and s.en_claude()))
         if s:
             if not self.ocupada() and time.monotonic() > self._gracia:
                 self.en_marcha = None
